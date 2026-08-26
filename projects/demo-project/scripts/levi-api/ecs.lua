@@ -57,10 +57,15 @@ RigidBodyType2D = {
 ECS = {}
 
 ---@param name? string
----@return integer id
+---@return integer? id Returns nil when name is already in use.
 function ECS.createEntity(name) end
 
+---@param name string
+---@return integer? id Lookup never grants ownership.
+function ECS.findEntity(name) end
+
 ---@param id integer
+---@return boolean deleted Only entities owned by the calling script can be deleted.
 function ECS.deleteEntity(id) end
 
 ---@param id integer

@@ -169,9 +169,6 @@ namespace Levi {
             return;
         }
 
-        // The serializer has replaced every scene entity. Old per-script IDs
-        // must not survive and accidentally target a future recycled Flecs ID.
-        luaScriptManager_.forgetCreatedEntities();
         std::cout << "[Scene] Runtime scene loaded: " << resolved << std::endl;
         luaScriptManager_.callFunction("onSceneLoaded", luaScriptManager_.getCurrentScenePath());
     }

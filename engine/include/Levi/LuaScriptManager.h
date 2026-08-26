@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ScriptComponent.h"
+#include <cstdint>
 #include <filesystem>
 #include <flecs.h>
 #include <iostream>
@@ -25,8 +26,8 @@ namespace Levi {
         sol::protected_function onUpdate;
         sol::protected_function onShutdown;
 
-        // Track entities created by this script for automatic cleanup
-        std::vector<uint64_t> createdEntities;
+        // Stable ownership token used by the ECS-side script ownership marker.
+        std::uint64_t ownerId = 0;
     };
 
     // API documentation for LSP export
@@ -61,7 +62,7 @@ namespace Levi {
         void checkForChanges();
 
         // Run/stop the script lifecycle for Play mode. Script-created entities
-        // are tracked per script and destroyed when the runtime stops.
+        // carry an ECS ownership marker and are destroyed when the runtime stops.
         void startRuntime();
         void stopRuntime();
 
@@ -71,7 +72,6 @@ namespace Levi {
         std::optional<std::string> takePendingSceneLoad();
         void setCurrentScenePath(const std::string& path) { currentScenePath_ = path; }
         const std::string& getCurrentScenePath() const { return currentScenePath_; }
-        void forgetCreatedEntities();
 
         // Export API definitions for LSP
         void exportAPIDefinitions();

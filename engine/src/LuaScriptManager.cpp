@@ -6,12 +6,57 @@
 #include "Levi/Physics2D.h"
 #include "Levi/SystemManager.h"
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 
 namespace {
+
+    struct ScriptEntityOwner {
+        std::uint64_t id = 0;
+    };
+
+    std::uint64_t nextScriptOwnerId() {
+        static std::atomic_uint64_t nextId{1};
+        return nextId.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    sol::optional<std::uint64_t> tryCreateEntity(flecs::world* world, const sol::optional<std::string>& name) {
+        if (!world) return sol::nullopt;
+        if (name && !name->empty()) {
+            const auto existing = world->lookup(name->c_str());
+            if (existing && existing.is_alive()) return sol::nullopt;
+            return world->entity(name->c_str()).id();
+        }
+        return world->entity().id();
+    }
+
+    sol::optional<std::uint64_t> findEntity(flecs::world* world, const std::string& name) {
+        if (!world || name.empty()) return sol::nullopt;
+        const auto entity = world->lookup(name.c_str());
+        if (!entity || !entity.is_alive()) return sol::nullopt;
+        return entity.id();
+    }
+
+    bool isOwnedBy(flecs::entity entity, std::uint64_t ownerId) {
+        if (!entity || !entity.is_alive()) return false;
+        const auto* owner = entity.get<ScriptEntityOwner>();
+        return owner && owner->id == ownerId;
+    }
+
+    void destroyOwnedEntities(flecs::world* world, std::uint64_t ownerId) {
+        if (!world || !ownerId) return;
+        std::vector<flecs::entity_t> entities;
+        world->each<ScriptEntityOwner>([&](flecs::entity entity, ScriptEntityOwner& owner) {
+            if (owner.id == ownerId) entities.push_back(entity.id());
+        });
+        for (const auto id : entities) {
+            auto entity = world->entity(id);
+            if (isOwnedBy(entity, ownerId)) entity.destruct();
+        }
+    }
 
     void writeTextFileIfChanged(const std::filesystem::path& path, const std::string& content) {
         std::ifstream currentFile(path, std::ios::binary);
@@ -112,15 +157,15 @@ namespace Levi {
 
         // --- CORE API ---
 
-        ecs["createEntity"] = [world](sol::optional<std::string> name) -> uint64_t {
-            if (name && !name->empty()) return world->entity(name->c_str()).id();
-            return world->entity().id();
-        };
+        // Entity mutation requires a script owner. loadScript replaces these
+        // placeholders in each isolated environment.
+        ecs["createEntity"] = [](sol::optional<std::string>) -> sol::optional<std::uint64_t> { return sol::nullopt; };
 
-        ecs["deleteEntity"] = [world](uint64_t id) {
-            auto e = world->entity(id);
-            if (e.is_alive()) e.destruct();
-        };
+        ecs["findEntity"] = [world](const std::string& name) { return findEntity(world, name); };
+
+        // Deletion requires the script-specific table installed by loadScript.
+        // The global table is inherited by modules but has no owner identity.
+        ecs["deleteEntity"] = [](uint64_t) { return false; };
 
         // --- Component Management ---
 
@@ -425,15 +470,7 @@ namespace Levi {
 
         // Clean up entities created at script top-level as well. Runtime
         // entities have already been removed by stopRuntime().
-        if (world_) {
-            for (auto& scriptInfoPtr : scripts_) {
-                for (uint64_t id : scriptInfoPtr->createdEntities) {
-                    auto e = world_->entity(id);
-                    if (e.is_alive()) e.destruct();
-                }
-                scriptInfoPtr->createdEntities.clear();
-            }
-        }
+        for (const auto& script : scripts_) destroyOwnedEntities(world_, script->ownerId);
 
         // 2. Xóa bỏ mọi tham chiếu Lua
         for (auto& s : scripts_) {
@@ -480,24 +517,30 @@ namespace Levi {
         // Tạo môi trường mới để đảm bảo tính cô lập
         info->env = sol::environment(lua_, sol::create, lua_.globals());
 
-        // Thêm tính năng tự động theo dõi entity vào ECS.createEntity của riêng script này
+        // Give each environment ownership-aware create/delete functions.
         sol::table scriptEcs = lua_.create_table();
         sol::table globalEcs = lua_["ECS"];
         for (auto& pair : globalEcs) {
             scriptEcs[pair.first] = pair.second;
         }
 
-        scriptEcs["createEntity"] = [this, info](sol::optional<std::string> name) -> uint64_t {
-            if (!this->world_) return 0;
-            auto e = name && !name->empty() ? this->world_->entity(name->c_str()) : this->world_->entity();
-            uint64_t id = e.id();
-            if (std::find(info->createdEntities.begin(), info->createdEntities.end(), id) ==
-                info->createdEntities.end()) {
-                info->createdEntities.push_back(id);
-            }
+        scriptEcs["createEntity"] = [this, info](sol::optional<std::string> name) -> sol::optional<std::uint64_t> {
+            auto id = tryCreateEntity(this->world_, name);
+            if (!id) return sol::nullopt;
+            this->world_->entity(*id).set<ScriptEntityOwner>({info->ownerId});
             return id;
         };
+        scriptEcs["deleteEntity"] = [this, info](std::uint64_t id) {
+            if (!this->world_) return false;
+            auto entity = this->world_->entity(id);
+            if (!isOwnedBy(entity, info->ownerId)) return false;
+            entity.destruct();
+            return true;
+        };
         info->env["ECS"] = scriptEcs;
+        // Keep _G inside the isolated environment so scripts cannot bypass
+        // ownership checks through the process-global ECS table.
+        info->env["_G"] = info->env;
 
         auto result = lua_.safe_script_file(scriptPath, info->env);
         if (!result.valid()) {
@@ -534,13 +577,7 @@ namespace Levi {
             }
         }
 
-        if (world_) {
-            for (uint64_t id : info->createdEntities) {
-                auto e = world_->entity(id);
-                if (e.is_alive()) e.destruct();
-            }
-            info->createdEntities.clear();
-        }
+        destroyOwnedEntities(world_, info->ownerId);
 
         if (loadScript(scriptPath)) {
             if (runtimeActive_ && info->onInit.valid()) {
@@ -571,6 +608,7 @@ namespace Levi {
                 info->path = pathStr;
                 info->lastModified = std::filesystem::last_write_time(entry.path());
                 info->loaded = false;
+                info->ownerId = nextScriptOwnerId();
                 scripts_.push_back(std::move(info));
             }
         }
@@ -605,15 +643,7 @@ namespace Levi {
 
         callFunction("onStop");
         callFunction("onShutdown");
-        if (world_) {
-            for (auto& script : scripts_) {
-                for (uint64_t id : script->createdEntities) {
-                    auto entity = world_->entity(id);
-                    if (entity.is_alive()) entity.destruct();
-                }
-                script->createdEntities.clear();
-            }
-        }
+        for (const auto& script : scripts_) destroyOwnedEntities(world_, script->ownerId);
         runtimeActive_ = false;
         pendingScenePath_.reset();
 
@@ -624,10 +654,6 @@ namespace Levi {
         auto request = std::move(pendingScenePath_);
         pendingScenePath_.reset();
         return request;
-    }
-
-    void LuaScriptManager::forgetCreatedEntities() {
-        for (auto& script : scripts_) script->createdEntities.clear();
     }
 
     void LuaScriptManager::checkForChanges() {
@@ -756,10 +782,15 @@ RigidBodyType2D = {
 ECS = {}
 
 ---@param name? string
----@return integer id
+---@return integer? id Returns nil when name is already in use.
 function ECS.createEntity(name) end
 
+---@param name string
+---@return integer? id Lookup never grants ownership.
+function ECS.findEntity(name) end
+
 ---@param id integer
+---@return boolean deleted Only entities owned by the calling script can be deleted.
 function ECS.deleteEntity(id) end
 
 ---@param id integer

@@ -71,7 +71,10 @@ Phần triển khai nằm tại:
 - [startRuntime](C:/Users/khach/projects/levi-ecs/engine/src/LuaScriptManager.cpp:479)
 - [stopRuntime](C:/Users/khach/projects/levi-ecs/engine/src/LuaScriptManager.cpp:492)
 
-Mỗi script có danh sách `createdEntities`. `ECS.createEntity()` tự ghi lại ID, nhờ đó Stop và hot reload chỉ cleanup entity thuộc script tương ứng.
+Entity do script tạo mang ownership marker trong ECS. `ECS.createEntity()` chỉ cấp marker khi tạo mới
+thành công; tên trùng trả `nil`, còn `ECS.findEntity()` chỉ lookup mà không nhận ownership. Nhờ đó Stop
+và hot reload chỉ cleanup entity thuộc script tương ứng, không phụ thuộc vào danh sách numeric ID có
+thể bị Flecs tái sử dụng.
 
 Các thao tác lifecycle còn suspend Flecs deferral khi cần, tránh để lệnh destruct nằm trong hàng đợi trong lúc scene đang được restore.
 

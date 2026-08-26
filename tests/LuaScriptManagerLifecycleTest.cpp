@@ -47,6 +47,7 @@ int main() {
             std::ifstream apiFile(apiDefinitions, std::ios::binary);
             const std::string apiText{std::istreambuf_iterator<char>(apiFile), std::istreambuf_iterator<char>()};
             if (apiText.find("function ECS.createEntity") == std::string::npos ||
+                apiText.find("function ECS.findEntity") == std::string::npos ||
                 apiText.find("function Input.isKeyDown") == std::string::npos ||
                 apiText.find("function Physics.overlaps") == std::string::npos ||
                 apiText.find("function Physics.applyImpulse") == std::string::npos ||
@@ -61,20 +62,87 @@ int main() {
                 std::cerr << "No Lua script was loaded for runtime lifecycle test\n";
                 return 8;
             }
-            auto& runtimeScript = *scripts.getScripts().front();
-            auto defineRuntimeInit = scripts.getLuaState().safe_script(
-                "function onInit() ECS.createEntity('__LeviRuntimeLifecycleTest') end", runtimeScript.env);
+            if (scripts.getScripts().size() < 2) {
+                std::cerr << "Ownership test requires at least two isolated scripts\n";
+                return 14;
+            }
+
+            const std::string suffix = std::to_string(cycle);
+            const std::string sceneName = "__LeviSceneEntity" + suffix;
+            const std::string firstOwnedName = "__LeviOwnedByFirst" + suffix;
+            const std::string secondOwnedName = "__LeviOwnedBySecond" + suffix;
+            const std::string disposableName = "__LeviDisposable" + suffix;
+            const std::string globalOwnedName = "__LeviGlobalOwned" + suffix;
+            const auto sceneEntity = world.entity(sceneName.c_str());
+
+            auto& runtimeScript = *scripts.getScripts()[0];
+            auto defineRuntimeInit =
+                scripts.getLuaState().safe_script("function onInit() "
+                                                  "duplicateSceneRejected = ECS.createEntity('" +
+                                                      sceneName +
+                                                      "') == nil; "
+                                                      "sceneLookupWorks = ECS.findEntity('" +
+                                                      sceneName +
+                                                      "') ~= nil; "
+                                                      "sceneDeleteRejected = ECS.deleteEntity(ECS.findEntity('" +
+                                                      sceneName +
+                                                      "')) == false; "
+                                                      "firstOwned = ECS.createEntity('" +
+                                                      firstOwnedName +
+                                                      "'); "
+                                                      "ownDeleteWorks = ECS.deleteEntity(ECS.createEntity('" +
+                                                      disposableName + "')) == true; end",
+                                                  runtimeScript.env);
             if (!defineRuntimeInit.valid()) {
                 std::cerr << "Could not define runtime lifecycle fixture\n";
                 return 9;
             }
             runtimeScript.onInit = runtimeScript.env["onInit"];
 
+            auto& secondScript = *scripts.getScripts()[1];
+            auto defineSecondRuntimeInit = scripts.getLuaState().safe_script(
+                "function onInit() "
+                "foreignEntity = ECS.findEntity('" +
+                    firstOwnedName +
+                    "'); "
+                    "duplicateOwnedRejected = ECS.createEntity('" +
+                    firstOwnedName +
+                    "') == nil; "
+                    "foreignDeleteRejected = ECS.deleteEntity(foreignEntity) == false; "
+                    "globalDeleteRejected = _G.ECS.deleteEntity(foreignEntity) == false; "
+                    "globalOwned = _G.ECS.createEntity('" +
+                    globalOwnedName +
+                    "'); "
+                    "secondOwned = ECS.createEntity('" +
+                    secondOwnedName + "'); end",
+                secondScript.env);
+            if (!defineSecondRuntimeInit.valid()) {
+                std::cerr << "Could not define cross-script ownership fixture\n";
+                return 15;
+            }
+            secondScript.onInit = secondScript.env["onInit"];
+
             scripts.startRuntime();
-            const auto runtimeEntity = world.lookup("__LeviRuntimeLifecycleTest");
-            if (!scripts.isRuntimeActive() || !runtimeEntity || !runtimeEntity.is_alive()) {
-                std::cerr << "onInit did not create the runtime entity\n";
+            const auto firstOwnedEntity = world.lookup(firstOwnedName.c_str());
+            const auto secondOwnedEntity = world.lookup(secondOwnedName.c_str());
+            const auto globalOwnedEntity = world.lookup(globalOwnedName.c_str());
+            if (!scripts.isRuntimeActive() || !firstOwnedEntity || !firstOwnedEntity.is_alive() || !secondOwnedEntity ||
+                !secondOwnedEntity.is_alive() || !globalOwnedEntity || !globalOwnedEntity.is_alive()) {
+                std::cerr << "onInit did not create the owned runtime entities\n";
                 return 10;
+            }
+            if (!runtimeScript.env.get<bool>("duplicateSceneRejected") ||
+                !runtimeScript.env.get<bool>("sceneLookupWorks") ||
+                !runtimeScript.env.get<bool>("sceneDeleteRejected") || !runtimeScript.env.get<bool>("ownDeleteWorks") ||
+                !secondScript.env.get<bool>("duplicateOwnedRejected") ||
+                !secondScript.env.get<bool>("foreignDeleteRejected") ||
+                !secondScript.env.get<bool>("globalDeleteRejected")) {
+                std::cerr << "Duplicate-name or cross-script ownership rules were violated\n";
+                return 16;
+            }
+            if (!sceneEntity.is_alive() || !firstOwnedEntity.is_alive()) {
+                std::cerr << "A script deleted an entity it did not own\n";
+                return 17;
             }
 
             scripts.setCurrentScenePath("scenes/level_1.levscene.json");
@@ -90,12 +158,35 @@ int main() {
                 return 13;
             }
 
+            if (!scripts.reloadScript(runtimeScript.path)) {
+                std::cerr << "Could not reload the first ownership fixture\n";
+                return 19;
+            }
+            if (!sceneEntity.is_alive() || !secondOwnedEntity.is_alive() || !globalOwnedEntity.is_alive()) {
+                std::cerr << "Hot reload deleted a scene entity or another script's entity\n";
+                return 20;
+            }
+            const auto reloadedFirstEntity = world.lookup(firstOwnedName.c_str());
+            if (reloadedFirstEntity && reloadedFirstEntity.is_alive()) {
+                std::cerr << "Hot reload retained an entity owned by the reloaded script\n";
+                return 21;
+            }
+
             scripts.stopRuntime();
-            const auto stoppedEntity = world.lookup("__LeviRuntimeLifecycleTest");
-            if (scripts.isRuntimeActive() || (stoppedEntity && stoppedEntity.is_alive())) {
-                std::cerr << "Runtime entity survived stopRuntime\n";
+            const auto stoppedFirstEntity = world.lookup(firstOwnedName.c_str());
+            const auto stoppedSecondEntity = world.lookup(secondOwnedName.c_str());
+            const auto stoppedGlobalEntity = world.lookup(globalOwnedName.c_str());
+            if (scripts.isRuntimeActive() || (stoppedFirstEntity && stoppedFirstEntity.is_alive()) ||
+                (stoppedSecondEntity && stoppedSecondEntity.is_alive()) ||
+                (stoppedGlobalEntity && stoppedGlobalEntity.is_alive())) {
+                std::cerr << "Owned runtime entity survived stopRuntime\n";
                 return 11;
             }
+            if (!sceneEntity.is_alive()) {
+                std::cerr << "Pre-existing scene entity was deleted during stopRuntime\n";
+                return 18;
+            }
+            sceneEntity.destruct();
 
             scripts.callFunction("onUpdate", 0.016f);
             scripts.shutdown();

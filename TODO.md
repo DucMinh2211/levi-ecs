@@ -15,11 +15,11 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [x] Roll back every successful initialization stage when a later SDL window/renderer/texture or ImGui backend stage fails.
     - [x] Make shutdown idempotent independently of `isRunning_` so partially initialized engines are also cleaned up.
     - [x] Add fault-injection lifecycle tests for every initialization failure point and repeated shutdown.
-- [ ] **Prevent Lua Scripts from Owning or Deleting Pre-existing Scene Entities:** Script-local `ECS.createEntity(name)` currently tracks an existing named Flecs entity as newly created and destroys it on Stop or hot reload.
-    - [ ] Separate explicit `spawn/create` from `find/lookup`, and only grant ownership when a new entity was actually created.
-    - [ ] Track ownership with generation-safe handles or an ECS ownership relation instead of an unqualified vector of numeric IDs.
-    - [ ] Define behavior for duplicate names and cross-script ownership rather than silently sharing and later deleting the same entity.
-    - [ ] Add regression tests where runtime scripts request names already used by scene entities and other scripts.
+- [x] **Prevent Lua Scripts from Owning or Deleting Pre-existing Scene Entities:** Script-local `ECS.createEntity(name)` currently tracks an existing named Flecs entity as newly created and destroys it on Stop or hot reload.
+    - [x] Separate explicit `spawn/create` from `find/lookup`, and only grant ownership when a new entity was actually created.
+    - [x] Track ownership with generation-safe handles or an ECS ownership relation instead of an unqualified vector of numeric IDs.
+    - [x] Define behavior for duplicate names and cross-script ownership rather than silently sharing and later deleting the same entity.
+    - [x] Add regression tests where runtime scripts request names already used by scene entities and other scripts.
 - [ ] **Remove Shell Command Injection from External File Opening:** macOS/Linux `ProjectExplorer::openInSystem` concatenates project-controlled paths into `system("open/xdg-open ...")` commands.
     - [ ] Replace shell construction with a native process API or a safe platform abstraction that passes the path as an argument.
     - [ ] Cover spaces, quotes, shell metacharacters, Unicode, and non-existent paths in platform tests.

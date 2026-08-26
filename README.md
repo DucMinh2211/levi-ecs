@@ -112,6 +112,10 @@ sequenceDiagram
 
 This is how you declare a component/system in `lua`. Thanks to hot-reloading, you can change movement speed or logic and see the results immediately in the Game Viewport.
 
+`ECS.createEntity(name)` creates a new script-owned entity and returns `nil` if that root name already exists.
+Use `ECS.findEntity(name)` to access an existing entity without taking ownership. `ECS.deleteEntity(id)` returns `true`
+only when the calling script owns that entity; Stop and hot reload likewise clean up only that script's entities.
+
 ```lua
 -- Demo Lua Script for Levi Engine
 print("=== Levi Lua Script Loaded ===")
@@ -120,6 +124,7 @@ entities = {}
 
 function onInit()
     local player = ECS.createEntity("Player")
+    if not player then return end -- The name is already in use.
     ECS.addPosition(player, 400, 300)
     ECS.addSprite(player, "assets/player.jpg", 100, 100)
     entities.player = player
@@ -303,6 +308,7 @@ screen-space behavior.
 
 ```lua
 local camera = ECS.createEntity("MainCamera")
+if not camera then camera = ECS.findEntity("MainCamera") end
 ECS.addPosition(camera, 0, 0)
 ECS.addCamera(camera, 1.0)
 Camera.setActive(camera)
