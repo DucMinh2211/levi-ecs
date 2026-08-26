@@ -43,3 +43,7 @@ add_test(NAME physics_module COMMAND PhysicsModuleTest)
 add_executable(Camera2DTest Camera2DTest.cpp)
 target_link_libraries(Camera2DTest PRIVATE LeviEngine)
 add_test(NAME camera_2d COMMAND Camera2DTest)
+
+add_executable(EngineLifecycleTest EngineLifecycleTest.cpp)
+target_link_libraries(EngineLifecycleTest PRIVATE LeviEngine)
+add_test(NAME engine_lifecycle COMMAND EngineLifecycleTest)

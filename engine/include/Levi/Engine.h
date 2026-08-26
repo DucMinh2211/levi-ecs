@@ -12,14 +12,28 @@
 struct SDL_Window;
 struct SDL_Renderer;
 struct SDL_Texture;
+struct ImGuiContext;
 
 namespace Levi {
     enum class PlayState { Edit, Playing, Paused };
+
+    enum class EngineInitStage {
+        None,
+        Sdl,
+        Window,
+        Renderer,
+        ViewportTexture,
+        ImGuiContext,
+        ImGuiPlatformBackend,
+        ImGuiRendererBackend
+    };
 
     struct EngineConfig {
         std::string WindowTitle = "Levi Engine";
         int WindowWidth = 1280;
         int WindowHeight = 720;
+        // Test hook used to verify rollback after each successful stage.
+        EngineInitStage FailAfterStage = EngineInitStage::None;
     };
 
     class EngineCore {
@@ -52,8 +66,11 @@ namespace Levi {
         // Getters
         flecs::world& getWorld() { return world_; }
         SDL_Renderer* getRenderer() { return renderer_; }
+        SDL_Renderer* getRenderer() const { return renderer_; }
         SDL_Texture* getViewportTexture() { return viewportTexture_; }
+        SDL_Texture* getViewportTexture() const { return viewportTexture_; }
         AssetManager& getAssetManager() { return assetManager_; }
+        const AssetManager& getAssetManager() const { return assetManager_; }
         LuaScriptManager& getLuaScriptManager() { return luaScriptManager_; }
         bool isFirstFrame() const { return firstFrame_; }
         void clearFirstFrame() { firstFrame_ = false; }
@@ -62,7 +79,8 @@ namespace Levi {
         void setupSystems();      // Initializes ECS Systems
         void executeLuaSystems(); // Executes Lua-defined systems
         void processPendingSceneLoad();
-        void createViewportTexture(int width, int height);
+        bool createViewportTexture(int width, int height);
+        bool completeInitStage(EngineInitStage stage, const EngineConfig& config);
 
         bool isRunning_;
         bool firstFrame_ = true;
@@ -74,6 +92,11 @@ namespace Levi {
         SDL_Window* window_;
         SDL_Renderer* renderer_;
         SDL_Texture* viewportTexture_; // "Virtual screen" for Render to Texture
+        ImGuiContext* imguiContext_ = nullptr;
+        ImGuiContext* previousImGuiContext_ = nullptr;
+        bool sdlInitialized_ = false;
+        bool imguiPlatformBackendInitialized_ = false;
+        bool imguiRendererBackendInitialized_ = false;
 
         // Members are destroyed in reverse order of declaration.
         // We want world_ to be destroyed LAST.

@@ -7,11 +7,17 @@
 namespace Levi {
 
     AssetManager::~AssetManager() {
-        clear();
+        shutdown();
     }
 
     void AssetManager::init(SDL_Renderer* renderer) {
+        if (renderer_ != renderer) clear();
         renderer_ = renderer;
+    }
+
+    void AssetManager::shutdown() {
+        clear();
+        renderer_ = nullptr;
     }
 
     SDL_Texture* AssetManager::loadTexture(const std::string& path) {
@@ -71,7 +77,6 @@ namespace Levi {
             SDL_DestroyTexture(pair.second);
         }
         textures_.clear();
-        std::cout << "[AssetManager] All textures cleared." << std::endl;
     }
 
 } // namespace Levi

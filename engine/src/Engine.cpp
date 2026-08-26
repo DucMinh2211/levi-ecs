@@ -176,46 +176,74 @@ namespace Levi {
         luaScriptManager_.callFunction("onSceneLoaded", luaScriptManager_.getCurrentScenePath());
     }
 
-    void EngineCore::createViewportTexture(int width, int height) {
-        if (viewportTexture_) {
-            SDL_DestroyTexture(viewportTexture_);
-        }
+    bool EngineCore::createViewportTexture(int width, int height) {
         // Tạo texture có thể dùng làm đích đến để vẽ (TARGET)
-        viewportTexture_ =
+        SDL_Texture* texture =
             SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, width, height);
-        if (!viewportTexture_) {
+        if (!texture) {
             std::cerr << "SDL_CreateTexture (Viewport) Error: " << SDL_GetError() << std::endl;
+            return false;
         }
+
+        if (viewportTexture_) SDL_DestroyTexture(viewportTexture_);
+        viewportTexture_ = texture;
+        return true;
+    }
+
+    bool EngineCore::completeInitStage(EngineInitStage stage, const EngineConfig& config) {
+        if (config.FailAfterStage != stage) return true;
+        std::cerr << "[Levi Engine] Injected initialization failure after stage " << static_cast<int>(stage) << '.'
+                  << std::endl;
+        shutdown();
+        return false;
     }
 
     bool EngineCore::init(const EngineConfig& config) {
+        shutdown();
         std::cout << "[Levi Engine] Initializing SDL3..." << std::endl;
 
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
             std::cerr << "SDL_Init Error: " << SDL_GetError() << std::endl;
             return false;
         }
+        sdlInitialized_ = true;
+        if (!completeInitStage(EngineInitStage::Sdl, config)) return false;
 
         window_ =
             SDL_CreateWindow(config.WindowTitle.c_str(), config.WindowWidth, config.WindowHeight, SDL_WINDOW_RESIZABLE);
 
         if (!window_) {
             std::cerr << "SDL_CreateWindow Error: " << SDL_GetError() << std::endl;
+            shutdown();
             return false;
         }
+        if (!completeInitStage(EngineInitStage::Window, config)) return false;
 
         renderer_ = SDL_CreateRenderer(window_, nullptr); // nullptr to auto-select driver
         if (!renderer_) {
             std::cerr << "SDL_CreateRenderer Error: " << SDL_GetError() << std::endl;
+            shutdown();
             return false;
         }
+        if (!completeInitStage(EngineInitStage::Renderer, config)) return false;
 
         // Create virtual screen for Viewport (Default 1920x1080 for good resolution)
-        createViewportTexture(1920, 1080);
+        if (!createViewportTexture(1920, 1080)) {
+            shutdown();
+            return false;
+        }
+        if (!completeInitStage(EngineInitStage::ViewportTexture, config)) return false;
 
         // -- Initialize ImGUI --
         IMGUI_CHECKVERSION();
-        ImGui::CreateContext();
+        previousImGuiContext_ = ImGui::GetCurrentContext();
+        imguiContext_ = ImGui::CreateContext();
+        if (!imguiContext_) {
+            std::cerr << "ImGui::CreateContext failed." << std::endl;
+            shutdown();
+            return false;
+        }
+        if (!completeInitStage(EngineInitStage::ImGuiContext, config)) return false;
         ImGuiIO& io = ImGui::GetIO();
         (void)io;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -223,8 +251,21 @@ namespace Levi {
         ImGui::StyleColorsDark();
 
         // Setup Platform/Renderer backends
-        ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
-        ImGui_ImplSDLRenderer3_Init(renderer_);
+        if (!ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_)) {
+            std::cerr << "ImGui SDL platform backend initialization failed." << std::endl;
+            shutdown();
+            return false;
+        }
+        imguiPlatformBackendInitialized_ = true;
+        if (!completeInitStage(EngineInitStage::ImGuiPlatformBackend, config)) return false;
+
+        if (!ImGui_ImplSDLRenderer3_Init(renderer_)) {
+            std::cerr << "ImGui SDL renderer backend initialization failed." << std::endl;
+            shutdown();
+            return false;
+        }
+        imguiRendererBackendInitialized_ = true;
+        if (!completeInitStage(EngineInitStage::ImGuiRendererBackend, config)) return false;
 
         setupSystems();
 
@@ -360,30 +401,48 @@ namespace Levi {
     }
 
     void EngineCore::shutdown() {
-        if (isRunning_) {
-            // Unload any active project
-            unloadProject();
+        isRunning_ = false;
 
+        // Lua callbacks must be released while their world is still alive.
+        unloadProject();
+
+        // Every cached texture is owned by renderer_, so release the cache first.
+        assetManager_.shutdown();
+
+        if (imguiContext_) {
+            ImGui::SetCurrentContext(imguiContext_);
+        }
+        if (imguiRendererBackendInitialized_) {
             ImGui_ImplSDLRenderer3_Shutdown();
+            imguiRendererBackendInitialized_ = false;
+        }
+        if (imguiPlatformBackendInitialized_) {
             ImGui_ImplSDL3_Shutdown();
-            ImGui::DestroyContext();
+            imguiPlatformBackendInitialized_ = false;
+        }
+        if (imguiContext_) {
+            ImGui::DestroyContext(imguiContext_);
+            imguiContext_ = nullptr;
+            ImGui::SetCurrentContext(previousImGuiContext_);
+            previousImGuiContext_ = nullptr;
+        }
 
-            if (viewportTexture_) {
-                SDL_DestroyTexture(viewportTexture_);
-                viewportTexture_ = nullptr;
-            }
+        if (viewportTexture_) {
+            SDL_DestroyTexture(viewportTexture_);
+            viewportTexture_ = nullptr;
+        }
 
-            if (renderer_) {
-                SDL_DestroyRenderer(renderer_);
-                renderer_ = nullptr;
-            }
-            if (window_) {
-                SDL_DestroyWindow(window_);
-                window_ = nullptr;
-            }
+        if (renderer_) {
+            SDL_DestroyRenderer(renderer_);
+            renderer_ = nullptr;
+        }
+        if (window_) {
+            SDL_DestroyWindow(window_);
+            window_ = nullptr;
+        }
+        if (sdlInitialized_) {
             SDL_Quit();
-            isRunning_ = false;
-            std::cout << "[Levi Engine] Shut down." << std::endl;
+            sdlInitialized_ = false;
         }
     }
 } // namespace Levi

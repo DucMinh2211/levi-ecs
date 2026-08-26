@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <cstddef>
 #include <unordered_map>
 
 struct SDL_Renderer;
@@ -15,6 +16,7 @@ namespace Levi {
 
         // Initializes the AssetManager with a renderer
         void init(SDL_Renderer* renderer);
+        void shutdown();
 
         // Set the base path for relative asset resolution
         void setBasePath(const std::string& path) { basePath_ = path; }
@@ -29,6 +31,9 @@ namespace Levi {
 
         // Clears all loaded assets
         void clear();
+
+        SDL_Renderer* getRenderer() const { return renderer_; }
+        std::size_t textureCount() const { return textures_.size(); }
 
     private:
         SDL_Renderer* renderer_ = nullptr;

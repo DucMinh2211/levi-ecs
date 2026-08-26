@@ -10,11 +10,11 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [x] Inspector edits for built-in and Lua components, rename, and add-component actions.
     - [x] Hierarchy create entity/create child actions.
     - [x] Snapshot and restore deleted entity subtrees, including hierarchy, built-in components, and Lua component values.
-- [ ] **Make SDL Resource Teardown and Partial Initialization Safe:** `AssetManager` currently outlives the renderer during `EngineCore` teardown, while failed initialization paths leave already-created SDL/ImGui resources allocated.
-    - [ ] Clear renderer-owned textures before destroying the viewport texture and renderer; make ownership and destruction order explicit.
-    - [ ] Roll back every successful initialization stage when a later SDL window/renderer/texture or ImGui backend stage fails.
-    - [ ] Make shutdown idempotent independently of `isRunning_` so partially initialized engines are also cleaned up.
-    - [ ] Add fault-injection lifecycle tests for every initialization failure point and repeated shutdown.
+- [x] **Make SDL Resource Teardown and Partial Initialization Safe:** `AssetManager` currently outlives the renderer during `EngineCore` teardown, while failed initialization paths leave already-created SDL/ImGui resources allocated.
+    - [x] Clear renderer-owned textures before destroying the viewport texture and renderer; make ownership and destruction order explicit.
+    - [x] Roll back every successful initialization stage when a later SDL window/renderer/texture or ImGui backend stage fails.
+    - [x] Make shutdown idempotent independently of `isRunning_` so partially initialized engines are also cleaned up.
+    - [x] Add fault-injection lifecycle tests for every initialization failure point and repeated shutdown.
 - [ ] **Prevent Lua Scripts from Owning or Deleting Pre-existing Scene Entities:** Script-local `ECS.createEntity(name)` currently tracks an existing named Flecs entity as newly created and destroys it on Stop or hot reload.
     - [ ] Separate explicit `spawn/create` from `find/lookup`, and only grant ownership when a new entity was actually created.
     - [ ] Track ownership with generation-safe handles or an ECS ownership relation instead of an unqualified vector of numeric IDs.
