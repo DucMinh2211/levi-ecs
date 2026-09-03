@@ -7,11 +7,6 @@
 
 #include "Levi/AssetManager.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#include <shellapi.h>
-#endif
-
 namespace Levi {
 
     class ProjectExplorer {
@@ -34,7 +29,7 @@ namespace Levi {
         void drawDirectoryTree(const std::filesystem::path& dirPath, const FileOpenHandler& onOpenFile);
         void drawAssetGrid(AssetManager& assets, const FileOpenHandler& onOpenFile);
         void activateFile(const std::filesystem::path& path, const FileOpenHandler& onOpenFile);
-        void openInSystem(const std::string& path);
+        void openInSystem(const std::filesystem::path& path);
 
         std::string projectPath_;
         std::filesystem::path selectedPath_;

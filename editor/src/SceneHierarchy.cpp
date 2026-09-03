@@ -60,6 +60,32 @@ namespace Levi {
         history_ = &history;
         ImGui::Begin("Scene Hierarchy");
 
+        if (selectedEntity_ && !selectedEntity_.is_alive()) selectedEntity_ = flecs::entity::null();
+
+        if (ImGui::Button("Create Entity")) {
+            history.execute(makeCreateEntityCommand(world));
+        }
+
+        ImGui::SameLine();
+        const bool canDelete = selectedEntity_ && selectedEntity_.is_alive();
+        ImGui::BeginDisabled(!canDelete);
+        const bool deleteButtonPressed = ImGui::Button("Delete");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(canDelete ? "Delete selected entity (Delete)" : "Select an entity to delete it");
+        }
+
+        const bool deleteKeyPressed =
+            canDelete && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+            !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
+        if (deleteButtonPressed || deleteKeyPressed) {
+            auto entity = selectedEntity_;
+            selectedEntity_ = flecs::entity::null();
+            history.execute(std::make_unique<DeleteEntityCommand>(entity));
+        }
+
+        ImGui::Separator();
+
         // Query tìm các entity gốc
         auto q = world.query_builder().without(flecs::ChildOf, flecs::Wildcard).build();
 
@@ -76,7 +102,8 @@ namespace Levi {
         }
 
         // Click on empty space to deselect
-        if (ImGui::IsMouseDown(0) && ImGui::IsWindowHovered()) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() &&
+            !ImGui::IsAnyItemHovered()) {
             selectedEntity_ = flecs::entity::null();
         }
 

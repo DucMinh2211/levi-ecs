@@ -1,235 +1,209 @@
-# 📄 Levi-ECS Engine
+# Levi ECS
 
-**Levi** is a high-performance 2D Game Engine focused on **Entity Component System (ECS)** architecture and **C++ Hot-reloading**. Built for modern game development workflows with a minimal feedback loop.
+Levi ECS is an experimental 2D game engine and editor built around a C++20 core,
+[Flecs](https://www.flecs.dev/) entities, and hot-reloadable Lua gameplay code.
+The editor provides a scene hierarchy, component inspector, project explorer,
+system panel, and an embedded game viewport.
 
-1. [Video Demo](#video-demo)
-2. [Key Features](#-key-features)
-3. [Architecture](#-architecture)
-4. [Scripting Examples](#-scripting-examples)
-5. [Build Instructions](#%EF%B8%8F-build-instructions)
-6. [Project Structure](#-project-structure)
-7. [License](#-license)
+![Lua hot reload demo](demo/levi-demo-gif.gif)
 
-**Hot Reloading with Lua**
+> Levi ECS is currently version `0.1.0` and is under active development. APIs and
+> scene formats may change.
 
-![Hot Reloading with Lua Demo](demo/levi-demo-gif.gif)
+## Features
 
----
-## Video Demo
+- C++20 engine core with SDL3 rendering
+- Flecs v4 entity-component-system architecture
+- Lua scripting through sol2, including hot reload
+- Dear ImGui docking editor
+- JSON scene authoring and binary scene export
+- Play, pause, resume, and stop controls with edit-scene restoration
+- Box2D rigid bodies, colliders, forces, impulses, sensors, and contact queries
+- Keyboard and mouse input exposed to Lua
+- 2D cameras with movement, zoom, and screen shake
+- Asset browsing, image thumbnails, and drag-and-drop asset paths
+- Generated Lua Language Server metadata for engine APIs
+- CMake builds and CTest coverage on Windows, Linux, and macOS
 
-https://github.com/user-attachments/assets/11788033-533e-47e3-a2be-a44198be4eff
+## Quick start
 
----
+### Requirements
 
-## 🚀 Key Features
-*   **Engine Core:** Powered by **C++20** and **SDL3**.
-*   **Architecture:** Data-oriented design using **Flecs (v4)** ECS.
-*   **Hot-reloading:** Change game logic on the fly using **Lua scripting** (via **sol2**).
-*   **Asset Management:** Centralized management for textures and resources.
-*   **2D Rendering:** Hardware-accelerated sprites, animations, and lighting.
-*   **Studio Editor:** Integrated GUI built with **Dear ImGui (Docking)**.
-*   **Cross-platform:** Support for **Windows**, **Linux**, and **macOS** via CMake.
+- A C++20 compiler:
+  - Windows: Visual Studio 2022 with the **Desktop development with C++** workload
+  - Linux: GCC 11+ or Clang 13+
+  - macOS: a recent Apple Clang toolchain
+- CMake 3.24 or newer
+- Ninja is optional, but recommended
 
----
+The source dependencies are vendored in `third_party/`. Linux still requires the
+native window-system development packages listed below.
 
-## 🏗 Architecture
+### Build
 
-The engine is designed with a clear separation between the C++ Core and the hot-reloadable Lua Game Layer.
+On Windows, from a PowerShell prompt in the repository root:
 
-```mermaid
-graph TB
-    subgraph "User Project"
-        Scripts[".lua scripts"]
-        Assets["Textures/Assets"]
-    end
-
-    subgraph "Development Tools"
-        Watcher["File Watcher"]
-        Editor["ImGui Editor"]
-        Hierarchy["Scene Hierarchy"]
-        Inspector["Inspector"]
-    end
-
-    subgraph "Levi Engine (C++20)"
-        Core["Engine Core"]
-        LuaMgr["Lua Manager (sol2)"]
-        AssetMgr["Asset Manager"]
-        ECS["Flecs ECS (v4)"]
-        Renderer["SDL3 Renderer"]
-    end
-
-    Watcher -.->|"Trigger Reload"| LuaMgr
-    Scripts -->|Load| LuaMgr
-    Assets -->|Load| AssetMgr
-    
-    LuaMgr -->|"Update Systems"| ECS
-    AssetMgr -->|"Provide Textures"| Renderer
-    
-    ECS -->|"Entity Data"| Renderer
-    
-    Editor --> Hierarchy
-    Editor --> Inspector
-    Hierarchy -->|"Select"| ECS
-    Inspector -->|"Modify"| ECS
-    
-    Renderer -->|"Render Viewport"| Editor
-```
-
-### 🔄 Hot-Reloading Workflow
-
-Levi uses a **non-destructive reloading** strategy. When a script is modified, the engine re-executes the Lua code while keeping the existing ECS world (entities and their components) intact.
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant Watcher as File System Watcher
-    participant Manager as Lua Script Manager
-    participant State as sol::state (Lua VM)
-    participant ECS as Flecs World
-
-    User->>User: Modify movement.lua (Change speed)
-    User->>Watcher: Save File
-    Watcher->>Manager: Trigger "onFileChanged"
-    
-    rect rgb(40, 40, 40)
-        Note over Manager, State: Hot-Reload Cycle
-        Manager->>State: Call old "onShutdown()"
-        Manager->>State: Reload script file & Re-execute
-        Manager->>State: Call new "onInit()"
-    end
-
-    Manager->>ECS: Persistent Entity Data Remains!
-    
-    loop Every Frame
-        Manager->>State: Call "onUpdate(deltaTime)"
-        State->>ECS: Update Component Data (New Speed)
-    end
-```
-
----
-
-## 📜 Scripting Examples
-
-This is how you declare a component/system in `lua`. Thanks to hot-reloading, you can change movement speed or logic and see the results immediately in the Game Viewport.
-
-`ECS.createEntity(name)` creates a new script-owned entity and returns `nil` if that root name already exists.
-Use `ECS.findEntity(name)` to access an existing entity without taking ownership. `ECS.deleteEntity(id)` returns `true`
-only when the calling script owns that entity; Stop and hot reload likewise clean up only that script's entities.
-
-```lua
--- Demo Lua Script for Levi Engine
-print("=== Levi Lua Script Loaded ===")
-
-entities = {}
-
-function onInit()
-    local player = ECS.createEntity("Player")
-    if not player then return end -- The name is already in use.
-    ECS.addPosition(player, 400, 300)
-    ECS.addSprite(player, "assets/player.jpg", 100, 100)
-    entities.player = player
-end
-
-local time = 0
-function onUpdate(deltaTime)
-    time = time + deltaTime
-    
-    if entities.player then
-        local radius = 100
-        local speed = 3.0  -- Change this and save to see hot-reload!
-        local x = 400 + math.cos(time * speed) * radius
-        local y = 300 + math.sin(time * speed) * radius
-        ECS.setPosition(entities.player, x, y)
-    end
-end
-```
-
-**Full Example Project**: [demo-project](projects/demo-project)
-
----
-
-## 🛠️ Build Instructions
-
-### Prerequisites
-*   **C++20 Compiler:** (MSVC 2022, GCC 11+, or Clang 13+)
-*   **CMake:** version 3.24 or higher.
-*   **Ninja:** (Optional, but recommended for faster builds)
-
-### 🪟 Windows (Visual Studio / Ninja)
 ```powershell
-# Using the helper script
 .\scripts\build.ps1
 ```
 
-### 🐧 Linux (Ubuntu/Debian)
-You can use the helper script to install dependencies automatically, or install them manually:
+On Linux or macOS:
 
-**Option A: Using the helper script**
 ```bash
-chmod +x ./scripts/build.sh
-./scripts/build.sh --deps  # Installs the packages listed below
-./scripts/build.sh         # Builds the engine
-```
-
-**Option B: Manual installation**
-The following packages are required for SDL3 and the engine:
-```bash
-sudo apt-get update
-sudo apt-get install -y build-essential git cmake libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev
-./scripts/build.sh  # Then build the engine as usual
-```
-
-### 🍎 macOS
-```bash
-# 1. Install build tools (requires Homebrew)
-chmod +x ./scripts/build.sh
-./scripts/build.sh --deps
-
-# 2. Build the engine
+chmod +x scripts/build.sh
+./scripts/build.sh --deps # optional: install platform dependencies
 ./scripts/build.sh
 ```
 
-### 🛠️ Manual CMake Build (All Platforms)
-If you prefer not to use the helper scripts:
+The build scripts prefer Ninja when it is installed and place the editor in
+`bin/`.
 
-1. **Configure:**
-   ```bash
-   cmake -B build -S . -DCMAKE_BUILD_TYPE=Debug
-   ```
-2. **Build:**
-   ```bash
-   cmake --build build --config Debug
-   ```
-   *Note: On Linux, ensure you have installed the system dependencies listed in the Linux section first.*
+### Run the editor
 
----
+Run the editor from the repository root so it can locate the bundled demo
+project:
 
-## 🎮 Editor workflow and runtime APIs
+```powershell
+# Windows
+.\bin\LeviEditor.exe
+```
 
-The editor now saves the active scene to `scenes/main.levscene.json`, can export
-`scenes/main.levscene.bin`, and provides Play/Pause/Resume/Stop controls. Stop
-restores the exact edit-time scene snapshot, so runtime changes are discarded.
-Use Save Scene As (`Ctrl+Shift+S`) to name a JSON scene and Load Scene
-(`Ctrl+L`) to choose a JSON or binary scene. After a scene is saved or loaded,
-`Ctrl+S` writes back to that active file. Scene files load with one click in
-the Project Explorer tree, or with a double-click in its file grid.
-Lua files and component schemas are prepared in Edit mode, while `onInit` runs
-when Play starts. Stop calls `onStop`/`onShutdown`, removes entities created by
-scripts during the run, and then restores the edit-time snapshot.
+```bash
+# Linux or macOS
+./bin/LeviEditor
+```
 
-Assets can be dragged from the Project Explorer into Sprite or Lua `AssetPath`
-fields in the Inspector. Image assets display cached thumbnails.
+The editor initially opens `projects/demo-project`. Use **Project > Open
+Project...** (`Ctrl+O`) to select another project directory.
 
-Lua scripts can read input and drive Box2D rigid bodies. Engine positions and
-velocities use pixels, while forces and impulses use Box2D's Newton units:
+## Build without the helper scripts
+
+For a single-config generator such as Ninja or Unix Makefiles:
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+```
+
+For Visual Studio or another multi-config generator:
+
+```powershell
+cmake -S . -B build
+cmake --build build --config Debug
+```
+
+On Ubuntu or Debian, install SDL's native platform dependencies before
+configuring:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential git cmake \
+  libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+  libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev
+```
+
+## Editor workflow
+
+The editor separates scene authoring from runtime simulation:
+
+1. Add entities and edit their components in **Edit** mode.
+2. Press **Play** to run Lua `onInit` callbacks and start simulation.
+3. Use **Pause** and **Resume** to inspect runtime state.
+4. Press **Stop** to call script shutdown hooks, remove runtime script-owned
+   entities, and restore the scene snapshot captured when Play began.
+
+Scene editing and scene loading are disabled while the game is running.
+
+### Useful shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+O` | Open a project |
+| `Ctrl+S` | Save the active scene |
+| `Ctrl+Shift+S` | Save the scene under a new name |
+| `Ctrl+L` | Load a JSON or binary scene |
+| `Ctrl+Z` | Undo the latest editor command |
+| `Ctrl+Y` | Redo the latest editor command |
+| `Delete` | Delete the selected hierarchy entity |
+
+Scene files can also be opened from the Project Explorer. Image assets can be
+dragged into compatible Sprite or Lua `AssetPath` fields in the Inspector.
+
+## Project layout
+
+A Levi project uses this basic structure:
+
+```text
+my-project/
+├── assets/          # Images and other game assets
+├── editor-configs/  # Per-project editor layout
+├── scenes/          # .levscene.json and .levscene.bin files
+└── scripts/         # Lua components, systems, and lifecycle scripts
+```
+
+Loading a project executes its Lua files in Edit mode so component schemas and
+systems are available to the editor. Gameplay initialization is deferred until
+Play.
+
+## Lua scripting
+
+Scripts can define any of these lifecycle callbacks:
+
+- `onInit()` when Play starts or a script is reloaded
+- `onUpdate(deltaTime)` once per running frame
+- `onStop()` and `onShutdown()` when Play stops or a script is replaced
+- `onSceneUnload(previousPath)` before a runtime scene change
+- `onSceneLoaded(newPath)` after a successful runtime scene change
+- `onSceneLoadFailed(path, message)` after a failed runtime scene change
+
+The following example creates a sprite and moves it in a circle:
+
+```lua
+local player
+local elapsed = 0
+
+function onInit()
+    player = ECS.createEntity("Player")
+    if not player then
+        player = ECS.findEntity("Player")
+    end
+
+    ECS.addPosition(player, 400, 300)
+    ECS.addSprite(player, "assets/player.jpg", 100, 100)
+end
+
+function onUpdate(deltaTime)
+    elapsed = elapsed + deltaTime
+    local radius = 100
+    local speed = 3
+    ECS.setPosition(
+        player,
+        400 + math.cos(elapsed * speed) * radius,
+        300 + math.sin(elapsed * speed) * radius
+    )
+end
+```
+
+`ECS.createEntity(name)` returns `nil` when the root name is already in use.
+Entities created by a script are owned by that script and are cleaned up on
+reload or Stop. `ECS.findEntity(name)` finds an existing entity without taking
+ownership, while `ECS.deleteEntity(id)` succeeds only for an entity owned by the
+calling script.
+
+See [`projects/demo-project/scripts`](projects/demo-project/scripts) for complete
+examples.
+
+### Input and physics
+
+Lua can read input and control Box2D bodies:
 
 ```lua
 function onUpdate(deltaTime)
     if Input.isKeyDown("W") then
-        -- Move an entity using ECS.getPosition / ECS.setPosition.
+        local position = ECS.getPosition(player)
+        ECS.setPosition(player, position.x, position.y - 200 * deltaTime)
     end
 
-    local mouse = Input.getMousePosition()
     if Input.isKeyPressed("SPACE") then
         Physics.applyImpulse(player, 0, -1.8)
     end
@@ -239,7 +213,6 @@ function onUpdate(deltaTime)
     end
 end
 
--- A dynamic body needs Position2D and at least one collider.
 ECS.addAABBCollider(player, 64, 64)
 ECS.addRigidBody(player, RigidBodyType2D.Dynamic)
 
@@ -247,95 +220,200 @@ ECS.addAABBCollider(ground, 800, 40)
 ECS.addRigidBody(ground, RigidBodyType2D.Static)
 ```
 
-The runtime uses a fixed 60 Hz Box2D step with four solver substeps. It supports
-static, kinematic, and dynamic bodies, gravity, damping, material density,
-friction/restitution, sensors, collision filters, continuous bodies, forces,
-impulses, and begin/end/current contact queries. `RigidBody2D` is editable in
-the Inspector and persists in both JSON and binary scenes. Runtime handles stay
-outside scene data and are rebuilt safely on Play, Stop, and scene changes.
+Positions and velocities use pixels. Forces and impulses use Box2D's Newton
+units. Physics runs at a fixed 60 Hz with four solver substeps.
 
-The demo project includes `scripts/physics_demo.lua`: press Play to spawn a
-floor, box, and ball; press Space to apply an upward impulse to the ball.
+Input includes key down/pressed/released queries, mouse button queries, and
+mouse position. Physics includes begin/end/current contact queries and
+`overlaps`, `overlapsAABB`, and `overlapsCircle` helpers.
 
-### Lua language server
+### Camera
 
-Loading a project regenerates LuaLS metadata in both the project root and its
-`scripts` directory. You can therefore open either folder in a code editor with
-the Lua Language Server installed and get completion/diagnostics for `ECS`,
-`Input`, `Physics`, and Levi component types. The generated definitions live in
-`scripts/levi-api`; they are metadata only and are not loaded by the game.
+An active `Camera2D` treats its position as the world point at the center of the
+viewport. Without an active camera, rendering uses screen-space coordinates.
 
-Levi Editor currently opens `.lua` files in the system's external code editor;
-the embedded Project Explorer is not itself a text editor or LSP client.
+```lua
+local camera = ECS.createEntity("MainCamera")
+if not camera then camera = ECS.findEntity("MainCamera") end
 
-Input exposes `isKeyDown`, `isKeyPressed`, `isKeyReleased`,
-`isMouseButtonDown`, `isMouseButtonPressed`, and `getMousePosition`.
-Physics also exposes entity `overlaps`, numeric `overlapsAABB` and
-`overlapsCircle` helpers for lightweight tests that do not require a rigid body.
+ECS.addPosition(camera, 0, 0)
+ECS.addCamera(camera, 1.0)
+Camera.setActive(camera)
 
-Runtime scene changes are queued until the current Lua/Flecs update has
-finished, so they are safe to request from `onUpdate` or a Lua system:
+function onUpdate(deltaTime)
+    local distance = 300 * deltaTime
+    if Input.isKeyDown("A") then Camera.move(-distance, 0) end
+    if Input.isKeyDown("D") then Camera.move(distance, 0) end
+end
+```
+
+## Scenes
+
+The editor saves authoring data as human-readable `*.levscene.json` files and
+can export `scenes/main.levscene.bin`. Runtime-only handles are not serialized;
+physics state is rebuilt safely when Play starts and when scenes change.
+
+Runtime scene requests are queued until the current Lua/Flecs update completes:
 
 ```lua
 if levelComplete then
     Scene.load("scenes/level_2.levscene.json")
 end
 
-function onSceneUnload(previousPath)
-    print("Leaving " .. previousPath)
-end
-
-function onSceneLoaded(newPath)
-    print("Entered " .. newPath)
-end
-
-function onSceneLoadFailed(path, message)
-    print("Could not load " .. path .. ": " .. message)
-end
+-- Other helpers:
+local currentPath = Scene.current()
+Scene.reload()
 ```
 
-`Scene.current()` returns the active project-relative path and
-`Scene.reload()` queues it again. Runtime paths must stay inside the active
-project. Stopping Play still restores the scene and active path captured when
-Play began.
+Runtime paths must remain inside the active project. Stopping Play restores both
+the scene and active scene path captured at the beginning of the run.
 
-### 2D camera
+## Lua editor support
 
-Add `Position2D` and `Camera2D` to an entity from the Inspector, or create one
-from Lua. An active camera treats its position as the world point at the center
-of the viewport. Without an active camera, rendering keeps the original
-screen-space behavior.
+When a project is loaded, Levi regenerates Lua Language Server metadata in the
+project root and its `scripts/` directory. Open either directory in an editor
+with [LuaLS](https://luals.github.io/) to get completions and diagnostics for
+`ECS`, `Input`, `Physics`, `Camera`, `Scene`, and Levi component types.
 
-```lua
-local camera = ECS.createEntity("MainCamera")
-if not camera then camera = ECS.findEntity("MainCamera") end
-ECS.addPosition(camera, 0, 0)
-ECS.addCamera(camera, 1.0)
-Camera.setActive(camera)
+Generated definitions under `scripts/levi-api/` are editor metadata only; the
+engine does not execute them. Levi opens Lua files in the system's configured
+external editor and does not currently embed a text editor or LSP client.
 
-function onUpdate(dt)
-    local speed = 300 * dt
-    if Input.isKeyDown("A") then Camera.move(-speed, 0) end
-    if Input.isKeyDown("D") then Camera.move(speed, 0) end
-end
+## Tests and formatting
 
--- Intensity and duration in seconds.
-Camera.shake(1.0, 0.35)
-Camera.setZoom(2.0)
+Build and run the test suite with CTest:
+
+```bash
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --config Debug
+ctest --test-dir build -C Debug --output-on-failure
 ```
 
-`Camera.getActive`, `Camera.setPosition`, `Camera.getZoom`, and
-`ECS.getCamera` are also available. Shake runtime state is intentionally not
-saved; scene files persist zoom, active state, and maximum shake offset/angle.
+If `clang-format` is installed, format project-owned C and C++ files with:
 
-## 📂 Project Structure
-*   **`engine/`**: Core engine logic (ECS, Rendering, Assets, Lua integration).
-*   **`editor/`**: Studio GUI and developer tools (Inspector, Hierarchy).
-*   **`projects/`**: User game projects and assets.
-*   **`third_party/`**: External libraries (SDL3, Flecs, Box2D, Lua, sol2, ImGui).
-*   **`bin/`**: Compiled executables and binaries.
+```bash
+cmake --build build --target clang-format
+```
 
----
+Vendored dependencies are intentionally excluded from the formatting target.
 
-## 📄 License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+## Architecture
+
+Levi currently ships as one editor executable linked against the static engine
+library. `EngineCore` owns the SDL window, renderer, viewport texture, ImGui
+backends, Flecs world, project assets, and Lua runtime; the editor supplies the
+docked UI callback that operates on those services.
+
+```mermaid
+flowchart TB
+    subgraph Project["Game project"]
+        Assets["assets/<br/>textures and resources"]
+        Scripts["scripts/<br/>Lua components and systems"]
+        Scenes["scenes/<br/>JSON and binary scenes"]
+        EditorConfig["editor-configs/<br/>ImGui layout"]
+    end
+
+    subgraph Editor["LeviEditor executable"]
+        EditorHost["Editor host<br/>main.cpp"]
+        Panels["ImGui panels<br/>Hierarchy · Inspector · Systems<br/>Project Explorer · Viewport"]
+        History["UndoRedoManager<br/>Editor commands"]
+    end
+
+    subgraph Core["LeviEngine static library"]
+        EngineCore["EngineCore<br/>lifecycle and frame orchestration"]
+        Input["Input<br/>keyboard and mouse state"]
+        LuaManager["LuaScriptManager<br/>sol2 environments · hot reload<br/>script ownership · Lua API"]
+        SceneSerializer["SceneSerializer<br/>JSON and binary persistence"]
+        AssetManager["AssetManager<br/>project paths and texture cache"]
+        World["Flecs world<br/>entities and components"]
+        Modules["ECS modules and systems<br/>Transform · Physics · Render"]
+        Physics["Physics2D<br/>fixed-step bodies and contacts"]
+        Render["SDL3 renderer<br/>1920×1080 viewport target"]
+    end
+
+    subgraph Dependencies["Vendored runtime dependencies"]
+        SDL3["SDL3 and SDL_image"]
+        Flecs["Flecs v4"]
+        Lua["Lua and sol2"]
+        Box2D["Box2D 3.1.1"]
+        ImGui["Dear ImGui docking"]
+    end
+
+    EditorHost -->|"creates and runs"| EngineCore
+    EditorHost --> Panels
+    Panels -->|"inspect and mutate"| World
+    Panels --> History
+    History -->|"undo and redo ECS edits"| World
+
+    EditorConfig --> Panels
+    Assets --> AssetManager
+    Scripts --> LuaManager
+    Scenes <--> SceneSerializer
+
+    EngineCore --> Input
+    EngineCore --> LuaManager
+    EngineCore --> SceneSerializer
+    EngineCore --> AssetManager
+    EngineCore --> World
+    EngineCore --> Render
+
+    LuaManager -->|"ECS, Input, Physics,<br/>Camera and Scene bindings"| World
+    World --> Modules
+    Modules --> Physics
+    Modules --> Render
+    Physics -->|"sync transforms and contacts"| World
+    AssetManager -->|"textures"| Render
+    Render -->|"viewport texture"| Panels
+
+    Input --> SDL3
+    Render --> SDL3
+    AssetManager --> SDL3
+    World --> Flecs
+    LuaManager --> Lua
+    Physics --> Box2D
+    Panels --> ImGui
+```
+
+### Runtime frame flow
+
+```mermaid
+flowchart LR
+    Events["Poll SDL events<br/>update Input"] --> Reload["Check Lua files<br/>and hot reload"]
+    Reload --> State{"Play state?"}
+    State -->|"Playing"| LuaUpdate["Lua onUpdate"]
+    State -->|"Edit or Paused"| NoSimulation["Simulation time scale = 0"]
+    LuaUpdate --> SceneRequest{"Pending scene<br/>request?"}
+    SceneRequest -->|"Yes"| SceneLoad["Load at safe<br/>frame boundary"]
+    SceneRequest -->|"No"| LuaSystems["Execute registered<br/>Lua systems"]
+    LuaSystems --> Progress["Flecs world.progress<br/>transform · physics · render"]
+    SceneLoad --> Progress
+    NoSimulation --> Progress
+    Progress --> GameRender["Viewport texture ready"]
+    GameRender --> EditorRender["Build and render<br/>ImGui editor"]
+    EditorRender --> Present["Present SDL frame"]
+```
+
+Play captures the editable world through `SceneSerializer` before starting the
+Lua runtime. Stop shuts scripts down, restores that snapshot, resets physics,
+and returns to Edit mode. Runtime scene changes are queued until Lua/Flecs
+deferred work has completed, avoiding world mutation during active queries.
+
+The current boundary is intentionally documented as implemented: ImGui is still
+initialized and rendered by `EngineCore`. Splitting the editor host from a
+lightweight standalone runtime remains a roadmap item.
+
+The repository is split into these main directories:
+
+| Path | Purpose |
+| --- | --- |
+| `engine/` | Static engine library: rendering, ECS integration, scripting, input, physics, cameras, and scenes |
+| `editor/` | `LeviEditor` application and editor panels |
+| `projects/` | Game projects, including the bundled demo |
+| `tests/` | Engine and editor unit/integration tests |
+| `scripts/` | Cross-platform build helpers |
+| `third_party/` | Vendored dependencies |
+| `demo/` | README media |
+
+## License
+
+Levi ECS is available under the [MIT License](LICENSE).

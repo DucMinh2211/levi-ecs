@@ -6,6 +6,23 @@
 
 #include <memory>
 #include <string>
+#include <vector>
+
+namespace {
+
+    struct Inventory {
+        std::string equipped;
+        std::vector<int> quantities;
+    };
+
+    struct Selected {};
+    struct Follows {};
+
+    struct Affinity {
+        int score = 0;
+    };
+
+} // namespace
 
 int main() {
     flecs::world world;
@@ -13,6 +30,7 @@ int main() {
 
     auto schema = world.entity("Health");
     auto externalParent = world.entity("Scene");
+    auto target = world.entity("Companion");
     auto root = world.entity("Player").child_of(externalParent);
     auto child = world.entity("Weapon").child_of(root);
     auto grandchild = world.entity("Effect").child_of(child);
@@ -35,6 +53,15 @@ int main() {
     health.values["current"] = 75;
     health.values["label"] = std::string("Player HP");
     child.set<Levi::ScriptComponent>(schema, health);
+
+    // These types are deliberately unknown to DeleteEntityCommand. A generic
+    // snapshot must preserve ordinary values, tags, relationships, and data
+    // pairs without adding another field to the command.
+    root.set<Inventory>({"sword", {2, 5, 9}});
+    child.add<Selected>();
+    child.add<Follows>(target);
+    root.add<Follows>(grandchild);
+    grandchild.set<Affinity>(target, {42});
 
     const auto rootId = root.id();
     const auto childId = child.id();
@@ -69,6 +96,13 @@ int main() {
     if (!rotation || rotation->angle != 45.0f || rotation->pivot.x != 0.25f) return 11;
     if (!restoredHealth || std::get<int>(restoredHealth->values.at("current")) != 75) return 12;
     if (std::get<std::string>(restoredHealth->values.at("label")) != "Player HP") return 13;
+
+    const auto* inventory = root.get<Inventory>();
+    const auto* affinity = grandchild.get<Affinity>(target);
+    if (!inventory || inventory->equipped != "sword" || inventory->quantities != std::vector<int>({2, 5, 9}))
+        return 24;
+    if (!child.has<Selected>() || !child.has<Follows>(target) || !root.has<Follows>(grandchild)) return 25;
+    if (!affinity || affinity->score != 42) return 26;
 
     if (!history.redo()) return 14;
     if (world.entity(rootId).is_alive() || world.entity(childId).is_alive()) return 15;

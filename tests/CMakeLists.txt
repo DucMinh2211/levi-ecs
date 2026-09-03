@@ -47,3 +47,13 @@ add_test(NAME camera_2d COMMAND Camera2DTest)
 add_executable(EngineLifecycleTest EngineLifecycleTest.cpp)
 target_link_libraries(EngineLifecycleTest PRIVATE LeviEngine)
 add_test(NAME engine_lifecycle COMMAND EngineLifecycleTest)
+
+add_executable(PlatformFileOpenerTest
+    PlatformFileOpenerTest.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/PlatformFileOpener.cpp
+)
+target_include_directories(PlatformFileOpenerTest PRIVATE ${CMAKE_SOURCE_DIR}/editor/src)
+if(WIN32)
+    target_link_libraries(PlatformFileOpenerTest PRIVATE shell32)
+endif()
+add_test(NAME platform_file_opener COMMAND PlatformFileOpenerTest)

@@ -20,16 +20,16 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [x] Track ownership with generation-safe handles or an ECS ownership relation instead of an unqualified vector of numeric IDs.
     - [x] Define behavior for duplicate names and cross-script ownership rather than silently sharing and later deleting the same entity.
     - [x] Add regression tests where runtime scripts request names already used by scene entities and other scripts.
-- [ ] **Remove Shell Command Injection from External File Opening:** macOS/Linux `ProjectExplorer::openInSystem` concatenates project-controlled paths into `system("open/xdg-open ...")` commands.
-    - [ ] Replace shell construction with a native process API or a safe platform abstraction that passes the path as an argument.
-    - [ ] Cover spaces, quotes, shell metacharacters, Unicode, and non-existent paths in platform tests.
+- [x] **Remove Shell Command Injection from External File Opening:** macOS/Linux `ProjectExplorer::openInSystem` concatenates project-controlled paths into `system("open/xdg-open ...")` commands.
+    - [x] Replace shell construction with a native process API or a safe platform abstraction that passes the path as an argument.
+    - [x] Cover spaces, quotes, shell metacharacters, Unicode, and non-existent paths in platform tests.
 
 ## 🟠 High-Priority Architecture and Correctness
 - [ ] **Remove Hard-Coded Component Snapshots:** Make entity deletion and scene persistence extensible without updating a list of `std::optional<T>` fields for every new component.
-    - [ ] Replace `DeleteEntityCommand`'s built-in component enumeration with a generic snapshot mechanism or editor tombstone/soft-delete lifecycle.
+    - [x] Replace `DeleteEntityCommand`'s built-in component enumeration with a generic snapshot mechanism or editor tombstone/soft-delete lifecycle.
     - [ ] Introduce one component metadata/codec registry (or Flecs reflection where appropriate) shared by serialization, editor rendering, and Lua query resolution.
     - [ ] Represent Lua-defined components generically as `(ScriptComponent, schema)` data and restore schemas by stable name/GUID instead of transient Flecs entity IDs.
-    - [ ] Preserve supported tags, pairs, and relationships instead of only component data plus `ChildOf`.
+    - [x] Preserve supported tags, pairs, and relationships instead of only component data plus `ChildOf`.
     - [ ] Replace name-based scene-entity heuristics with explicit scene ownership; names such as `World`, `$foo`, or a Lua schema name must not disappear from hierarchy/save data.
     - [ ] Replace raw native-layout binary writes with a defined byte order and field-wise schema; add size/count limits, complete-input checks, format migration, and unknown-component handling.
     - [ ] Save through a temporary file plus atomic replace/backup so a failed write cannot truncate the active scene.
@@ -68,7 +68,7 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [ ] Restore the same generation-safe identity or introduce stable editor entity GUIDs used by every command.
     - [ ] Test create → edit/add component → undo to before creation → redo the entire chain for roots and children.
 - [ ] **Fix Scene Hierarchy Selection Semantics:** The background `IsMouseDown && IsWindowHovered` path can clear selection in the same frame that an entity node is clicked.
-    - [ ] Clear selection only when the click did not target an item, popup, drag source, or tree control.
+    - [x] Clear selection only when the click did not target an item, popup, drag source, or tree control.
     - [ ] Add interaction tests for select, expand, context menu, create child, delete, and empty-background deselect.
 - [ ] **Separate Runtime Engine from the ImGui Editor Host:** `LeviEngine` directly initializes and renders ImGui and exposes a UI callback, preventing the planned standalone player from using a lightweight runtime core.
     - [ ] Split platform/window/render loop services from editor docking/UI orchestration and keep ImGui out of the runtime engine target.

@@ -1,4 +1,5 @@
 #include "ProjectExplorer.h"
+#include "PlatformFileOpener.h"
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <imgui.h>
@@ -169,10 +170,10 @@ namespace Levi {
                     ImGui::Separator();
                     if (ImGui::MenuItem("Open in Explorer/Finder")) {
                         // Nếu là file, ta nên mở folder chứa nó (hoặc tùy OS xử lý)
-                        openInSystem(isDirectory ? path.string() : path.parent_path().string());
+                        openInSystem(isDirectory ? path : path.parent_path());
                     }
                     if (!isDirectory && ImGui::MenuItem("Open with Default App")) {
-                        openInSystem(path.string());
+                        openInSystem(path);
                     }
                     ImGui::EndPopup();
                 }
@@ -188,19 +189,12 @@ namespace Levi {
 
     void ProjectExplorer::activateFile(const std::filesystem::path& path, const FileOpenHandler& onOpenFile) {
         if (onOpenFile && onOpenFile(path)) return;
-        openInSystem(path.string());
+        openInSystem(path);
     }
 
-    void ProjectExplorer::openInSystem(const std::string& path) {
-#ifdef _WIN32
-        ShellExecuteA(NULL, "open", path.c_str(), NULL, NULL, SW_SHOWDEFAULT);
-#elif __APPLE__
-        std::string command = "open \"" + path + "\"";
-        system(command.c_str());
-#else
-        std::string command = "xdg-open \"" + path + "\"";
-        system(command.c_str());
-#endif
+    void ProjectExplorer::openInSystem(const std::filesystem::path& path) {
+        std::string error;
+        if (!openPathInSystem(path, &error)) std::cerr << "[ProjectExplorer] " << error << std::endl;
     }
 
 } // namespace Levi

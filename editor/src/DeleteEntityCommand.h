@@ -2,14 +2,10 @@
 
 #include "UndoRedoManager.h"
 
-#include "Levi/Components.h"
-#include "Levi/ScriptComponent.h"
-
 #include <flecs.h>
 
-#include <optional>
+#include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace Levi {
@@ -23,19 +19,18 @@ namespace Levi {
         const std::string& name() const override { return name_; }
 
     private:
+        struct ComponentSnapshot {
+            flecs::id_t id = 0;
+            flecs::entity_t typeId = 0;
+            std::size_t size = 0;
+            std::shared_ptr<void> value;
+        };
+
         struct EntitySnapshot {
             flecs::entity_t id = 0;
             flecs::entity_t parentId = 0;
             std::string name;
-            std::optional<Position2D> position;
-            std::optional<Scale2D> scale;
-            std::optional<Rotation2D> rotation;
-            std::optional<Sprite2D> sprite;
-            std::optional<AABBCollider2D> aabb;
-            std::optional<CircleCollider2D> circle;
-            std::optional<RigidBody2D> rigidBody;
-            std::optional<Camera2D> camera;
-            std::vector<std::pair<flecs::entity_t, ScriptComponent>> scriptComponents;
+            std::vector<ComponentSnapshot> components;
         };
 
         void capture(flecs::entity entity, flecs::entity_t parentId);

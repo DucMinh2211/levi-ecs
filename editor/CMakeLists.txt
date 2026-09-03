@@ -2,6 +2,8 @@ add_executable(LeviEditor
     src/main.cpp
     src/ProjectExplorer.cpp
     src/ProjectExplorer.h
+    src/PlatformFileOpener.cpp
+    src/PlatformFileOpener.h
     src/SceneHierarchy.cpp
     src/SceneHierarchy.h
     src/Inspector.cpp
@@ -17,6 +19,10 @@ target_include_directories(LeviEditor PRIVATE
 )
 
 target_link_libraries(LeviEditor PRIVATE LeviEngine nfd)
+
+if(WIN32)
+    target_link_libraries(LeviEditor PRIVATE shell32)
+endif()
 
 # Link ImGui and GLAD for editor
 # target_link_libraries(LeviEditor PRIVATE ImGui GLAD)
