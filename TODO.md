@@ -34,15 +34,15 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [ ] Replace raw native-layout binary writes with a defined byte order and field-wise schema; add size/count limits, complete-input checks, format migration, and unknown-component handling.
     - [ ] Save through a temporary file plus atomic replace/backup so a failed write cannot truncate the active scene.
     - [ ] Add tests proving newly registered native/Lua components, relationships, unusual names, malformed files, and cross-build binary files round-trip safely.
-- [ ] **Harden and Decouple the Inspector:** Fix correctness issues in component editing, then remove the one-render-block-per-native-component architecture.
-    - [ ] Make `Active Camera` use the exclusive camera activation API and preserve the complete previous active-camera state for undo/redo.
-    - [ ] Initialize missing Lua fields from their declared `ScriptFieldType` and schema default value instead of implicitly inserting `float{0}`.
-    - [ ] Scope ImGui IDs by Lua schema/component so fields with the same name cannot collide across components.
-    - [ ] Record asset-path text edits and drag/drop changes consistently in undo/redo history.
-    - [ ] Replace string-prefix project path checks with normalized path-component checks; remove fixed-size name/path edit buffers.
-    - [ ] Avoid no-op edit commands and clean stale interactive edit state when the selected entity or component changes.
-    - [ ] Introduce a `ComponentEditorRegistry` for native component rendering, add/remove actions, dependencies, and undo setters.
-    - [ ] Add automated Inspector interaction tests for native fields, Lua field types/IDs, camera exclusivity, and asset drag/drop undo.
+- [x] **Harden and Decouple the Inspector:** Fix correctness issues in component editing, then remove the one-render-block-per-native-component architecture.
+    - [x] Make `Active Camera` use the exclusive camera activation API and preserve the complete previous active-camera state for undo/redo.
+    - [x] Initialize missing Lua fields from their declared `ScriptFieldType` and schema default value instead of implicitly inserting `float{0}`.
+    - [x] Scope ImGui IDs by Lua schema/component so fields with the same name cannot collide across components.
+    - [x] Record asset-path text edits and drag/drop changes consistently in undo/redo history.
+    - [x] Replace string-prefix project path checks with normalized path-component checks; remove fixed-size name/path edit buffers.
+    - [x] Avoid no-op edit commands and clean stale interactive edit state when the selected entity or component changes.
+    - [x] Introduce a `ComponentEditorRegistry` for native component rendering, add/remove actions, dependencies, and undo setters.
+    - [x] Add automated Inspector interaction tests for native fields, Lua field types/IDs, camera exclusivity, and asset drag/drop undo.
 - [ ] **Make Project Switching a Single Transaction:** The Project Explorer, `EngineCore`, Lua VM, scene, physics, asset base path/cache, editor history, and layout can currently point at different projects.
     - [ ] Route every project-root edit, folder picker, and menu action through one validated `openProject` operation.
     - [ ] Stage and validate the new project before committing; retain the old project if Lua initialization or project loading fails.
@@ -64,12 +64,12 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [ ] Validate fields against schema and enforce declared types, including correct Lua integer detection and stored default values.
     - [ ] Keep asset references project-relative and normalized across Lua, Inspector, serializer, and `AssetManager`.
     - [ ] Validate Lua system query component names instead of silently creating a pair target for typos.
-- [ ] **Preserve Entity Identity Across Create Undo/Redo:** Redo of `Create Entity/Child` allocates a new Flecs ID, while later edit commands still capture the original handle and silently no-op.
-    - [ ] Restore the same generation-safe identity or introduce stable editor entity GUIDs used by every command.
-    - [ ] Test create → edit/add component → undo to before creation → redo the entire chain for roots and children.
-- [ ] **Fix Scene Hierarchy Selection Semantics:** The background `IsMouseDown && IsWindowHovered` path can clear selection in the same frame that an entity node is clicked.
+- [x] **Preserve Entity Identity Across Create Undo/Redo:** Redo of `Create Entity/Child` allocates a new Flecs ID, while later edit commands still capture the original handle and silently no-op.
+    - [x] Restore the same generation-safe identity or introduce stable editor entity GUIDs used by every command.
+    - [x] Test create → edit/add component → undo to before creation → redo the entire chain for roots and children.
+- [x] **Fix Scene Hierarchy Selection Semantics:** The background `IsMouseDown && IsWindowHovered` path can clear selection in the same frame that an entity node is clicked.
     - [x] Clear selection only when the click did not target an item, popup, drag source, or tree control.
-    - [ ] Add interaction tests for select, expand, context menu, create child, delete, and empty-background deselect.
+    - [x] Add interaction tests for select, expand, context menu, create child, delete, and empty-background deselect.
 - [ ] **Separate Runtime Engine from the ImGui Editor Host:** `LeviEngine` directly initializes and renders ImGui and exposes a UI callback, preventing the planned standalone player from using a lightweight runtime core.
     - [ ] Split platform/window/render loop services from editor docking/UI orchestration and keep ImGui out of the runtime engine target.
     - [ ] Define explicit edit, simulation, render, and scene-transition phases instead of embedding editor work inside `EngineCore::run`.

@@ -1,29 +1,31 @@
 #pragma once
 
-#include <any>
-#include <flecs.h>
-#include <functional>
-#include <string>
-#include <unordered_map>
-
+#include "ComponentEditorRegistry.h"
 #include "UndoRedoManager.h"
+
+#include <cstddef>
+#include <flecs.h>
+#include <string>
 
 namespace Levi {
 
     class Inspector {
     public:
-        Inspector() = default;
+        Inspector();
+        explicit Inspector(ComponentEditorRegistry registry);
         ~Inspector() = default;
 
         void render(flecs::entity entity, const std::string& projectPath, UndoRedoManager& history);
 
+        ComponentEditorRegistry& componentRegistry() { return registry_; }
+        const ComponentEditorRegistry& componentRegistry() const { return registry_; }
+        std::size_t pendingEditCount() const { return tracker_.pendingEditCount(); }
+
     private:
-        using AnySetter = std::function<void(flecs::entity, const std::any&)>;
-
-        void trackItemEdit(flecs::entity entity, UndoRedoManager& history, const std::string& commandName,
-                           std::any valueBeforeWidget, std::any currentValue, AnySetter setter);
-
-        std::unordered_map<unsigned int, std::any> editStartValues_;
+        ComponentEditorRegistry registry_;
+        InspectorEditTracker tracker_;
+        std::string nameBuffer_;
+        bool nameEditActive_ = false;
     };
 
 } // namespace Levi

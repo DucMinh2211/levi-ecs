@@ -276,24 +276,36 @@ namespace Levi {
             for (auto& pair : defaultValues) {
                 std::string fieldName = pair.first.as<std::string>();
                 ScriptFieldType type = ScriptFieldType::Unknown;
+                std::optional<ScriptValue> fieldDefault;
 
                 sol::object val = pair.second;
-                if (val.is<float>() || val.is<double>())
-                    type = ScriptFieldType::Float;
-                else if (val.is<int>())
-                    type = ScriptFieldType::Int;
-                else if (val.is<std::string>())
-                    type = ScriptFieldType::String;
-                else if (val.is<bool>())
+                if (val.get_type() == sol::type::boolean) {
                     type = ScriptFieldType::Bool;
-                else if (val.is<sol::table>()) {
+                    fieldDefault = val.as<bool>();
+                } else if (val.get_type() == sol::type::number) {
+                    sol::stack::push(val.lua_state(), val);
+                    const bool isInteger = lua_isinteger(val.lua_state(), -1) != 0;
+                    lua_pop(val.lua_state(), 1);
+                    if (isInteger) {
+                        type = ScriptFieldType::Int;
+                        fieldDefault = val.as<int>();
+                    } else {
+                        type = ScriptFieldType::Float;
+                        fieldDefault = val.as<float>();
+                    }
+                } else if (val.get_type() == sol::type::string) {
+                    type = ScriptFieldType::String;
+                    fieldDefault = val.as<std::string>();
+                } else if (val.get_type() == sol::type::table) {
                     sol::table t = val.as<sol::table>();
                     if (t["__type"] == "AssetPath") {
                         type = ScriptFieldType::AssetPath;
+                        sol::optional<std::string> assetVal = t["value"];
+                        fieldDefault = assetVal.value_or(std::string{});
                     }
                 }
 
-                schema.fields.push_back({fieldName, type});
+                schema.fields.push_back({fieldName, type, std::move(fieldDefault)});
             }
 
             ScriptComponentRegistry::getInstance().registerSchema(schema);
@@ -312,15 +324,7 @@ namespace Levi {
                 return;
             }
 
-            ScriptComponent comp;
-            comp.schemaName = schemaName;
-
-            // Initialize default values from schema
-            for (const auto& field : schema->fields) {
-                // For AssetPath, we might want to extract the default path if we stored it
-                // Currently defineComponent doesn't store default values in the schema,
-                // but ScriptComponent initialization in setComponentValue or Inspector handles it.
-            }
+            ScriptComponent comp = makeDefaultScriptComponent(*schema);
 
             // Attach as a pair (ScriptComponent, schemaName) to allow multiple script components on one entity
             e.set<ScriptComponent>(world->entity(schemaName.c_str()), comp);
@@ -334,15 +338,36 @@ namespace Levi {
             auto* comp = e.get_mut<ScriptComponent>(world->entity(schemaName.c_str()));
             if (!comp) return;
 
-            if (value.is<float>() || value.is<double>())
-                comp->values[fieldName] = (float)value.as<float>();
-            else if (value.is<int>())
-                comp->values[fieldName] = value.as<int>();
-            else if (value.is<std::string>())
-                comp->values[fieldName] = value.as<std::string>();
-            else if (value.is<bool>())
+            ScriptFieldType declaredType = ScriptFieldType::Unknown;
+            if (const auto* schema = ScriptComponentRegistry::getInstance().getSchema(schemaName)) {
+                for (const auto& field : schema->fields) {
+                    if (field.name == fieldName) {
+                        declaredType = field.type;
+                        break;
+                    }
+                }
+            }
+
+            if (value.get_type() == sol::type::boolean) {
                 comp->values[fieldName] = value.as<bool>();
-            else if (value.is<sol::table>()) {
+            } else if (value.get_type() == sol::type::number) {
+                if (declaredType == ScriptFieldType::Int) {
+                    comp->values[fieldName] = value.as<int>();
+                } else if (declaredType == ScriptFieldType::Float) {
+                    comp->values[fieldName] = value.as<float>();
+                } else {
+                    sol::stack::push(value.lua_state(), value);
+                    const bool isInteger = lua_isinteger(value.lua_state(), -1) != 0;
+                    lua_pop(value.lua_state(), 1);
+                    if (isInteger) {
+                        comp->values[fieldName] = value.as<int>();
+                    } else {
+                        comp->values[fieldName] = value.as<float>();
+                    }
+                }
+            } else if (value.get_type() == sol::type::string) {
+                comp->values[fieldName] = value.as<std::string>();
+            } else if (value.get_type() == sol::type::table) {
                 sol::table t = value.as<sol::table>();
                 if (t["__type"] == "AssetPath") {
                     comp->values[fieldName] = t.get<std::string>("value");

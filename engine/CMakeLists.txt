@@ -36,3 +36,11 @@ target_link_libraries(LeviEngine PUBLIC
 
 # ImGui source for internal use
 target_include_directories(LeviEngine PRIVATE third_party/imgui)
+
+
+# sol2 template instantiations in LuaScriptManager exceed the 16-bit COFF section limit in debug builds on Windows.
+if(MINGW)
+    target_compile_options(LeviEngine PRIVATE -Wa,-mbig-obj)
+elseif(MSVC)
+    target_compile_options(LeviEngine PRIVATE /bigobj)
+endif()

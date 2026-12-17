@@ -40,9 +40,8 @@ namespace Levi {
 
                 component.size = typeInfo->size;
                 const flecs::entity_t typeId = component.typeId;
-                component.value = std::shared_ptr<void>(copy, [world, typeId](void* value) {
-                    ecs_value_free(world, typeId, value);
-                });
+                component.value =
+                    std::shared_ptr<void>(copy, [world, typeId](void* value) { ecs_value_free(world, typeId, value); });
             }
 
             snapshot.components.push_back(std::move(component));

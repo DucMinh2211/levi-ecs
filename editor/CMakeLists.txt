@@ -6,10 +6,14 @@ add_executable(LeviEditor
     src/PlatformFileOpener.h
     src/SceneHierarchy.cpp
     src/SceneHierarchy.h
+    src/ComponentEditorRegistry.cpp
+    src/ComponentEditorRegistry.h
     src/Inspector.cpp
     src/Inspector.h
     src/UndoRedoManager.cpp
     src/UndoRedoManager.h
+    src/CreateEntityCommand.cpp
+    src/CreateEntityCommand.h
     src/DeleteEntityCommand.cpp
     src/DeleteEntityCommand.h
 )

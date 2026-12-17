@@ -57,3 +57,44 @@ if(WIN32)
     target_link_libraries(PlatformFileOpenerTest PRIVATE shell32)
 endif()
 add_test(NAME platform_file_opener COMMAND PlatformFileOpenerTest)
+
+add_executable(CreateEntityCommandTest
+    CreateEntityCommandTest.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/CreateEntityCommand.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/UndoRedoManager.cpp
+)
+target_include_directories(CreateEntityCommandTest PRIVATE
+    ${CMAKE_SOURCE_DIR}/editor/src
+    ${CMAKE_SOURCE_DIR}/engine/include
+)
+target_link_libraries(CreateEntityCommandTest PRIVATE LeviEngine)
+add_test(NAME create_entity_command COMMAND CreateEntityCommandTest)
+
+add_executable(SceneHierarchyTest
+    SceneHierarchyTest.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/SceneHierarchy.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/CreateEntityCommand.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/DeleteEntityCommand.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/UndoRedoManager.cpp
+)
+target_include_directories(SceneHierarchyTest PRIVATE
+    ${CMAKE_SOURCE_DIR}/editor/src
+    ${CMAKE_SOURCE_DIR}/engine/include
+    ${CMAKE_SOURCE_DIR}/third_party/imgui
+)
+target_link_libraries(SceneHierarchyTest PRIVATE LeviEngine)
+add_test(NAME scene_hierarchy COMMAND SceneHierarchyTest)
+
+add_executable(InspectorTest
+    InspectorTest.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/Inspector.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/ComponentEditorRegistry.cpp
+    ${CMAKE_SOURCE_DIR}/editor/src/UndoRedoManager.cpp
+)
+target_include_directories(InspectorTest PRIVATE
+    ${CMAKE_SOURCE_DIR}/editor/src
+    ${CMAKE_SOURCE_DIR}/engine/include
+    ${CMAKE_SOURCE_DIR}/third_party/imgui
+)
+target_link_libraries(InspectorTest PRIVATE LeviEngine)
+add_test(NAME inspector COMMAND InspectorTest)

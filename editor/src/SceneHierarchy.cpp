@@ -1,69 +1,46 @@
 #include "SceneHierarchy.h"
+#include "CreateEntityCommand.h"
 #include "DeleteEntityCommand.h"
 #include "Levi/ScriptComponent.h"
 #include "flecs/addons/cpp/c_types.hpp"
 #include <imgui.h>
 #include <memory>
+#include <vector>
 
 namespace Levi {
 
     namespace {
         bool isVisibleSceneEntity(flecs::entity entity) {
             if (!entity || !entity.is_alive()) return false;
+            if (flecs::strip_generation(entity.id()) < EcsFirstUserEntityId) return false;
             const std::string path = entity.path().c_str();
             if (path.rfind("::flecs", 0) == 0) return false;
 
             const std::string name = entity.name().c_str();
-            if (name.empty() || name[0] == '$') return false;
+            if (name.empty() && !entity.parent()) return false;
+            if (!name.empty() && name[0] == '$') return false;
             if (entity.has(flecs::Module) || entity.has<flecs::Component>() || entity.has(flecs::System)) return false;
             if (name == "World" || name == "Query" || name == "Observer") return false;
 
             // Script schemas use Flecs entities as pair targets. They are ECS
             // metadata, not scene objects, so keep them out of the hierarchy.
             return !entity.has<ScriptComponentSchemaTag>() &&
-                   ScriptComponentRegistry::getInstance().getSchema(name) == nullptr;
-        }
-
-        std::unique_ptr<EditorCommand> makeCreateEntityCommand(flecs::world world, flecs::entity parent = {}) {
-            struct CreatedEntityState {
-                CreatedEntityState(flecs::world sourceWorld, flecs::entity_t sourceParent)
-                    : world(std::move(sourceWorld)), parentId(sourceParent) {}
-
-                flecs::world world;
-                flecs::entity_t parentId;
-                flecs::entity_t entityId = 0;
-            };
-
-            auto state = std::make_shared<CreatedEntityState>(std::move(world), parent ? parent.id() : 0);
-
-            return std::make_unique<LambdaCommand>(
-                parent ? "Create Child" : "Create Entity",
-                [state]() {
-                    if (!state->entityId) return;
-                    auto entity = state->world.entity(state->entityId);
-                    if (entity.is_alive()) entity.destruct();
-                },
-                [state]() {
-                    auto entity = state->world.entity();
-                    if (state->parentId) {
-                        auto parent = state->world.entity(state->parentId);
-                        if (parent.is_alive()) entity.child_of(parent);
-                    } else {
-                        entity.set_name("New Entity");
-                    }
-                    state->entityId = entity.id();
-                });
+                   (name.empty() || ScriptComponentRegistry::getInstance().getSchema(name) == nullptr);
         }
     } // namespace
 
     void SceneHierarchy::render(flecs::world& world, UndoRedoManager& history) {
         history_ = &history;
+        // Pre-register the schema tag component before iterating queries so lazy
+        // Flecs component registration never mutates a locked table during each().
+        (void)world.component<ScriptComponentSchemaTag>();
         ImGui::Begin("Scene Hierarchy");
 
         if (selectedEntity_ && !selectedEntity_.is_alive()) selectedEntity_ = flecs::entity::null();
+        const bool popupWasOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 
         if (ImGui::Button("Create Entity")) {
-            history.execute(makeCreateEntityCommand(world));
+            history.execute(std::make_unique<CreateEntityCommand>(world));
         }
 
         ImGui::SameLine();
@@ -75,9 +52,8 @@ namespace Levi {
             ImGui::SetTooltip(canDelete ? "Delete selected entity (Delete)" : "Select an entity to delete it");
         }
 
-        const bool deleteKeyPressed =
-            canDelete && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-            !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
+        const bool deleteKeyPressed = canDelete && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+                                      !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
         if (deleteButtonPressed || deleteKeyPressed) {
             auto entity = selectedEntity_;
             selectedEntity_ = flecs::entity::null();
@@ -86,24 +62,31 @@ namespace Levi {
 
         ImGui::Separator();
 
-        // Query tìm các entity gốc
+        // Collect visible root entities before drawing so context-menu mutations
+        // never execute while a Flecs query table lock is held.
+        std::vector<flecs::entity> roots;
         auto q = world.query_builder().without(flecs::ChildOf, flecs::Wildcard).build();
-
-        q.each([this](flecs::entity e) {
-            if (isVisibleSceneEntity(e)) drawEntityNode(e);
+        q.each([&roots](flecs::entity e) {
+            if (isVisibleSceneEntity(e)) roots.push_back(e);
         });
+        for (const auto& root : roots) {
+            if (root.is_alive()) drawEntityNode(root);
+        }
 
-        // Right-click on window background
-        if (ImGui::BeginPopupContextWindow()) {
+        // Right-click on empty window background only (do not override item context menus)
+        if (ImGui::BeginPopupContextWindow(nullptr,
+                                           ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
             if (ImGui::MenuItem("Create New Entity")) {
-                history.execute(makeCreateEntityCommand(world));
+                history.execute(std::make_unique<CreateEntityCommand>(world));
             }
             ImGui::EndPopup();
         }
 
-        // Click on empty space to deselect
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() &&
-            !ImGui::IsAnyItemHovered()) {
+        const bool popupIsOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+
+        // Click on empty space to deselect without interfering with items, popups, or drag operations
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
+            !ImGui::IsAnyItemActive() && !popupWasOpen && !popupIsOpen && ImGui::GetDragDropPayload() == nullptr) {
             selectedEntity_ = flecs::entity::null();
         }
 
@@ -118,11 +101,13 @@ namespace Levi {
             ((selectedEntity_ == e) ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
         flags |= ImGuiTreeNodeFlags_SpanAvailWidth;
 
-        // Check if entity has children to decide if it should be a leaf
-        bool hasChildren = false;
+        // Snapshot visible children up front so context-menu create/delete actions
+        // do not mutate the world inside an active Flecs child iteration lock.
+        std::vector<flecs::entity> visibleChildren;
         e.children([&](flecs::entity child) {
-            if (isVisibleSceneEntity(child)) hasChildren = true;
+            if (isVisibleSceneEntity(child)) visibleChildren.push_back(child);
         });
+        const bool hasChildren = !visibleChildren.empty();
 
         if (!hasChildren) {
             flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
@@ -130,27 +115,29 @@ namespace Levi {
 
         bool opened = ImGui::TreeNodeEx((void*)(uintptr_t)e.id(), flags, "%s", label.c_str());
 
-        if (ImGui::IsItemClicked()) {
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) {
             selectedEntity_ = e;
         }
 
         // Entity context menu
         if (ImGui::BeginPopupContextItem()) {
             if (ImGui::MenuItem("Create Child")) {
-                history_->execute(makeCreateEntityCommand(e.world(), e));
+                history_->execute(std::make_unique<CreateEntityCommand>(e.world(), e));
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Delete Entity")) {
-                selectedEntity_ = flecs::entity::null();
                 history_->execute(std::make_unique<DeleteEntityCommand>(e));
+                if (selectedEntity_ && (!selectedEntity_.is_alive() || selectedEntity_ == e)) {
+                    selectedEntity_ = flecs::entity::null();
+                }
             }
             ImGui::EndPopup();
         }
 
         if (opened && hasChildren) {
-            e.children([this](flecs::entity child) {
-                if (isVisibleSceneEntity(child)) drawEntityNode(child);
-            });
+            for (const auto& child : visibleChildren) {
+                if (child.is_alive() && isVisibleSceneEntity(child)) drawEntityNode(child);
+            }
             ImGui::TreePop();
         }
     }

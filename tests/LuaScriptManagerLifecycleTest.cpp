@@ -22,6 +22,21 @@ int main() {
                 return 1;
             }
 
+            const auto* healthSchema = Levi::ScriptComponentRegistry::getInstance().getSchema("Health");
+            const auto* spinSchema = Levi::ScriptComponentRegistry::getInstance().getSchema("SpinData");
+            if (!healthSchema || !spinSchema) {
+                std::cerr << "Expected Lua component schemas were not registered\n";
+                return 22;
+            }
+            for (const auto& field : healthSchema->fields) {
+                if ((field.name == "hp" || field.name == "maxHp") &&
+                    (field.type != Levi::ScriptFieldType::Int || !field.defaultValue ||
+                     !std::holds_alternative<int>(*field.defaultValue) || std::get<int>(*field.defaultValue) != 100)) {
+                    std::cerr << "Health integer schema default was not preserved\n";
+                    return 23;
+                }
+            }
+
             sol::table input = scripts.getLuaState()["Input"];
             sol::table physics = scripts.getLuaState()["Physics"];
             sol::table camera = scripts.getLuaState()["Camera"];

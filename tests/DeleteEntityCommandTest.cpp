@@ -99,8 +99,7 @@ int main() {
 
     const auto* inventory = root.get<Inventory>();
     const auto* affinity = grandchild.get<Affinity>(target);
-    if (!inventory || inventory->equipped != "sword" || inventory->quantities != std::vector<int>({2, 5, 9}))
-        return 24;
+    if (!inventory || inventory->equipped != "sword" || inventory->quantities != std::vector<int>({2, 5, 9})) return 24;
     if (!child.has<Selected>() || !child.has<Follows>(target) || !root.has<Follows>(grandchild)) return 25;
     if (!affinity || affinity->score != 42) return 26;
 
