@@ -6,10 +6,10 @@ namespace Levi {
 
     class SystemPanel {
     public:
-        void render() {
+        void render(SystemManager& systemManager) {
             ImGui::Begin("Systems");
 
-            auto& systems = SystemManager::getInstance().getSystems();
+            auto& systems = systemManager.getSystems();
             if (systems.empty()) {
                 ImGui::TextDisabled("No systems registered via Lua.");
             } else {

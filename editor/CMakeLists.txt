@@ -1,5 +1,7 @@
-add_executable(LeviEditor 
+add_executable(LeviEditor
     src/main.cpp
+    src/EditorHost.cpp
+    src/EditorHost.h
     src/ProjectExplorer.cpp
     src/ProjectExplorer.h
     src/PlatformFileOpener.cpp
@@ -18,15 +20,12 @@ add_executable(LeviEditor
     src/DeleteEntityCommand.h
 )
 
-target_include_directories(LeviEditor PRIVATE 
+target_include_directories(LeviEditor PRIVATE
     ${CMAKE_SOURCE_DIR}/engine/include
 )
 
-target_link_libraries(LeviEditor PRIVATE LeviEngine nfd)
+target_link_libraries(LeviEditor PRIVATE LeviEngine imgui nfd)
 
 if(WIN32)
     target_link_libraries(LeviEditor PRIVATE shell32)
 endif()
-
-# Link ImGui and GLAD for editor
-# target_link_libraries(LeviEditor PRIVATE ImGui GLAD)

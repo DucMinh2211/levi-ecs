@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <imgui.h>
+#include <imgui_stdlib.h>
 #include <iostream>
 #include <nfd.hpp>
 
@@ -29,15 +30,18 @@ namespace Levi {
         }
         std::filesystem::path projectPath = currentPath / "projects" / "demo-project";
         projectPath_ = projectPath.make_preferred().string();
+        projectPathInput_ = projectPath_;
     }
 
     ProjectExplorer::~ProjectExplorer() {
-        NFD_Quit(); // Giải phóng NFD khi đóng Project Explorer
+        NFD_Quit(); // Release NFD when closing Project Explorer
     }
 
     void ProjectExplorer::setProjectPath(const std::string& path) {
         if (std::filesystem::exists(path) && std::filesystem::is_directory(path)) {
-            projectPath_ = path;
+            projectPath_ = std::filesystem::path(path).make_preferred().string();
+            projectPathInput_ = projectPath_;
+            selectedPath_.clear();
             std::cout << "[ProjectExplorer] Set project root to: " << projectPath_ << std::endl;
         } else {
             std::cerr << "[ProjectExplorer] Invalid project path: " << path << std::endl;
@@ -48,16 +52,30 @@ namespace Levi {
         return (std::filesystem::path(projectPath_) / relativePath).make_preferred().string();
     }
 
-    void ProjectExplorer::render(AssetManager& assets, const FileOpenHandler& onOpenFile) {
+    void ProjectExplorer::render(AssetManager& assets, const FileOpenHandler& onOpenFile,
+                                 const ProjectSwitchHandler& onSwitchProject) {
         ImGui::Begin("Project Explorer");
 
-        // Display current path
-        char pathBuf[512];
-        strncpy(pathBuf, projectPath_.c_str(), sizeof(pathBuf));
+        const auto requestProjectSwitch = [&](const std::filesystem::path& targetPath) {
+            if (onSwitchProject) {
+                if (!onSwitchProject(targetPath)) {
+                    projectPathInput_ = projectPath_;
+                }
+            } else {
+                setProjectPath(targetPath.string());
+            }
+        };
+
+        if (!pathEditActive_) {
+            projectPathInput_ = projectPath_;
+        }
 
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 40.0f);
-        if (ImGui::InputText("##ProjectRoot", pathBuf, sizeof(pathBuf), ImGuiInputTextFlags_EnterReturnsTrue)) {
-            setProjectPath(pathBuf);
+        const bool submitted =
+            ImGui::InputText("##ProjectRoot", &projectPathInput_, ImGuiInputTextFlags_EnterReturnsTrue);
+        pathEditActive_ = ImGui::IsItemActive();
+        if (submitted) {
+            requestProjectSwitch(projectPathInput_);
         }
 
         ImGui::SameLine();
@@ -66,8 +84,9 @@ namespace Levi {
             nfdresult_t result = NFD_PickFolder(&outPath, NULL);
 
             if (result == NFD_OKAY) {
-                setProjectPath(outPath);
+                const std::filesystem::path chosen(outPath);
                 NFD_FreePath(outPath);
+                requestProjectSwitch(chosen);
             } else if (result == NFD_CANCEL) {
                 // User cancelled, do nothing
             } else {

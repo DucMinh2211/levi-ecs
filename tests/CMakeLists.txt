@@ -67,7 +67,7 @@ target_include_directories(CreateEntityCommandTest PRIVATE
     ${CMAKE_SOURCE_DIR}/editor/src
     ${CMAKE_SOURCE_DIR}/engine/include
 )
-target_link_libraries(CreateEntityCommandTest PRIVATE LeviEngine)
+target_link_libraries(CreateEntityCommandTest PRIVATE LeviEngine imgui)
 add_test(NAME create_entity_command COMMAND CreateEntityCommandTest)
 
 add_executable(SceneHierarchyTest
@@ -82,7 +82,7 @@ target_include_directories(SceneHierarchyTest PRIVATE
     ${CMAKE_SOURCE_DIR}/engine/include
     ${CMAKE_SOURCE_DIR}/third_party/imgui
 )
-target_link_libraries(SceneHierarchyTest PRIVATE LeviEngine)
+target_link_libraries(SceneHierarchyTest PRIVATE LeviEngine imgui)
 add_test(NAME scene_hierarchy COMMAND SceneHierarchyTest)
 
 add_executable(InspectorTest
@@ -96,5 +96,17 @@ target_include_directories(InspectorTest PRIVATE
     ${CMAKE_SOURCE_DIR}/engine/include
     ${CMAKE_SOURCE_DIR}/third_party/imgui
 )
-target_link_libraries(InspectorTest PRIVATE LeviEngine)
+target_link_libraries(InspectorTest PRIVATE LeviEngine imgui)
 add_test(NAME inspector COMMAND InspectorTest)
+
+add_executable(LuaBoundaryAndRegistriesTest LuaBoundaryAndRegistriesTest.cpp)
+target_link_libraries(LuaBoundaryAndRegistriesTest PRIVATE LeviEngine)
+add_test(NAME lua_boundary_and_registries COMMAND LuaBoundaryAndRegistriesTest)
+
+add_executable(ProjectSwitchTransactionTest ProjectSwitchTransactionTest.cpp)
+target_link_libraries(ProjectSwitchTransactionTest PRIVATE LeviEngine)
+add_test(NAME project_switch_transaction COMMAND ProjectSwitchTransactionTest)
+
+add_executable(LuaHotReloadTest LuaHotReloadTest.cpp)
+target_link_libraries(LuaHotReloadTest PRIVATE LeviEngine)
+add_test(NAME lua_hot_reload COMMAND LuaHotReloadTest)

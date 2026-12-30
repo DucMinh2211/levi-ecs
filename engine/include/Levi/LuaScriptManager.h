@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ScriptComponent.h"
+#include "SystemManager.h"
 #include <cstdint>
 #include <filesystem>
 #include <flecs.h>
@@ -10,6 +11,7 @@
 #include <sol/sol.hpp>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Levi {
@@ -28,6 +30,10 @@ namespace Levi {
 
         // Stable ownership token used by the ECS-side script ownership marker.
         std::uint64_t ownerId = 0;
+
+        // Per-callback failure tracking for error quarantine.
+        std::unordered_map<std::string, std::size_t> callbackErrorCounts;
+        std::unordered_set<std::string> quarantinedCallbacks;
     };
 
     // API documentation for LSP export
@@ -76,13 +82,18 @@ namespace Levi {
         // Export API definitions for LSP
         void exportAPIDefinitions();
 
-        // Execute Lua function (e.g., onUpdate, onInit)
+        static constexpr std::size_t MaxConsecutiveCallbackErrors = 3;
+
+        // Execute Lua function (e.g., onUpdate, onInit) with quarantine on repeated failures.
         template <typename... Args> void callFunction(const std::string& functionName, Args&&... args) {
             if (!initialized_) return;
 
             for (auto& scriptInfoPtr : scripts_) {
                 ScriptInfo& scriptInfo = *scriptInfoPtr;
                 if (!scriptInfo.loaded) continue;
+                if (scriptInfo.quarantinedCallbacks.find(functionName) != scriptInfo.quarantinedCallbacks.end()) {
+                    continue;
+                }
 
                 sol::protected_function func;
                 if (functionName == "onUpdate")
@@ -98,16 +109,35 @@ namespace Levi {
                     auto result = func(std::forward<Args>(args)...);
                     if (!result.valid()) {
                         sol::error err = result;
+                        const std::size_t count = ++scriptInfo.callbackErrorCounts[functionName];
                         std::cerr << "[Lua] Error calling " << functionName << " in " << scriptInfo.path << ": "
                                   << err.what() << std::endl;
                         lastError_ = err.what();
+                        if (count >= MaxConsecutiveCallbackErrors) {
+                            scriptInfo.quarantinedCallbacks.insert(functionName);
+                            std::cerr << "[Lua] Quarantined repeatedly failing callback '" << functionName << "' in "
+                                      << scriptInfo.path << " until reload." << std::endl;
+                        }
+                    } else {
+                        scriptInfo.callbackErrorCounts[functionName] = 0;
                     }
                 }
             }
         }
 
+        // Execute registered Lua systems with per-system error quarantine.
+        void executeSystems();
+
         // Get Lua state for advanced operations
         sol::state& getLuaState() { return lua_; }
+        SystemManager& getSystemManager() { return systemManager_; }
+        const SystemManager& getSystemManager() const { return systemManager_; }
+        ScriptComponentRegistry* getScriptComponentRegistry() {
+            return world_ ? &Levi::getScriptComponentRegistry(*world_) : nullptr;
+        }
+        const ScriptComponentRegistry* getScriptComponentRegistry() const {
+            return world_ ? Levi::tryGetScriptComponentRegistry(*world_) : nullptr;
+        }
 
         // Get script info
         const std::vector<std::unique_ptr<ScriptInfo>>& getScripts() const { return scripts_; }
@@ -117,10 +147,13 @@ namespace Levi {
 
     private:
         bool loadScript(const std::string& scriptPath);
+        void unloadScript(ScriptInfo& info);
         void scanScriptsFolder();
+        std::vector<std::pair<std::string, std::filesystem::file_time_type>> discoverScriptFiles() const;
         void registerAPIDoc(const LuaAPIDoc& doc);
 
         sol::state lua_;
+        SystemManager systemManager_;
         flecs::world* world_ = nullptr;
         std::string projectPath_;
         std::string scriptsFolder_;

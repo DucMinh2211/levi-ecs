@@ -26,8 +26,6 @@ namespace {
 } // namespace
 
 int main() {
-    Levi::ScriptComponentRegistry::getInstance().clear();
-
     // --- 1. Path normalization & sibling-prefix protection ---
     const std::filesystem::path tempBase = std::filesystem::temp_directory_path() / "levi_inspector_test_root";
     const std::filesystem::path projectDir = tempBase / "proj";
@@ -64,11 +62,11 @@ int main() {
         {"enabled", Levi::ScriptFieldType::Bool, false},
     };
 
-    auto& scriptRegistry = Levi::ScriptComponentRegistry::getInstance();
+    flecs::world world;
+    auto& scriptRegistry = Levi::getScriptComponentRegistry(world);
     scriptRegistry.registerSchema(alphaSchema);
     scriptRegistry.registerSchema(betaSchema);
 
-    flecs::world world;
     Levi::UndoRedoManager history;
     Levi::Inspector inspector;
 
@@ -98,8 +96,8 @@ int main() {
         },
     });
 
-    auto alphaEntityTag = world.entity("AlphaScript").add<Levi::ScriptComponentSchemaTag>();
-    auto betaEntityTag = world.entity("BetaScript").add<Levi::ScriptComponentSchemaTag>();
+    auto alphaEntityTag = Levi::ensureScriptSchemaEntity(world, "AlphaScript");
+    auto betaEntityTag = Levi::ensureScriptSchemaEntity(world, "BetaScript");
 
     auto entityA = world.entity("Hero");
     entityA.set<Levi::Position2D>({10.0f, 20.0f});

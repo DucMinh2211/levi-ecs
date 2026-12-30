@@ -5,6 +5,7 @@
 #include <iostream>
 #include <nfd.hpp>
 
+#include "EditorHost.h"
 #include "Inspector.h"
 #include "Levi/Engine.h"
 #include "Levi/SceneSerializer.h"
@@ -22,7 +23,8 @@ int main(int argc, char* argv[]) {
     config.WindowHeight = 900;
 
     Levi::EngineCore engine;
-    if (engine.init(config)) {
+    Levi::EditorHost editorHost;
+    if (engine.init(config) && editorHost.init(engine)) {
         Levi::ProjectExplorer projectExplorer;
         Levi::SceneHierarchy sceneHierarchy;
         Levi::Inspector inspector;
@@ -47,17 +49,27 @@ int main(int argc, char* argv[]) {
             }
         };
 
-        // Khởi tạo lần đầu với project mặc định
-        updateIniPath(projectExplorer.getProjectPath());
-
-        // Load Lua scripts for project
-        engine.loadProject(projectExplorer.getProjectPath());
-
-        // Script files are loaded here so schemas and systems are available in
-        // Edit mode. Runtime onInit() is deferred until the user presses Play.
-
         static bool resetLayout = false;
         std::filesystem::path activeScenePath;
+
+        auto openProject = [&](const std::filesystem::path& targetPath) {
+            std::string error;
+            if (!engine.openProject(targetPath, &error)) {
+                std::cerr << "[Editor] Failed to open project '" << targetPath << "': " << error << std::endl;
+                return false;
+            }
+
+            const std::string committedPath = engine.getProjectPath().string();
+            projectExplorer.setProjectPath(committedPath);
+            updateIniPath(committedPath);
+            activeScenePath.clear();
+            undoRedo.clear();
+            sceneHierarchy.setSelectedEntity(flecs::entity::null());
+            return true;
+        };
+
+        // Initialize with default project through the single transactional openProject path
+        openProject(projectExplorer.getProjectPath());
 
         auto saveSceneToPath = [&](std::filesystem::path scenePath) {
             const std::string filename = scenePath.filename().string();
@@ -154,13 +166,13 @@ int main(int argc, char* argv[]) {
             }
         };
 
-        engine.run([&]() {
+        editorHost.run(engine, [&]() {
             // --- 0. Setup Default Layout (Godot style) ---
             ImGuiID dockspace_id = ImGui::GetID("MainDockSpace");
 
-            // Kiểm tra file ini tại vị trí mới
+            // Check whether imgui.ini exists at the active project config path
             bool iniExists = std::filesystem::exists(ImGui::GetIO().IniFilename);
-            if ((engine.isFirstFrame() && !iniExists) || resetLayout) {
+            if ((editorHost.isFirstFrame() && !iniExists) || resetLayout) {
                 // Xóa layout cũ và build layout mới (Dựa trên imgui.ini của bạn)
                 ImGui::DockBuilderRemoveNode(dockspace_id);
                 ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
@@ -196,7 +208,7 @@ int main(int argc, char* argv[]) {
 
                 ImGui::DockBuilderFinish(dockspace_id);
 
-                engine.clearFirstFrame();
+                editorHost.clearFirstFrame();
                 resetLayout = false;
             }
 
@@ -209,16 +221,9 @@ int main(int argc, char* argv[]) {
                         nfdchar_t* outPath = NULL;
                         nfdresult_t result = NFD_PickFolder(&outPath, NULL);
                         if (result == NFD_OKAY) {
-                            projectExplorer.setProjectPath(outPath);
-                            updateIniPath(outPath); // Cập nhật file cấu hình cho project mới
-
-                            // Reload Lua scripts for new project
-                            undoRedo.clear();
-                            engine.loadProject(outPath);
-                            activeScenePath.clear();
-                            sceneHierarchy.setSelectedEntity(flecs::entity::null());
-
+                            const std::filesystem::path chosen(outPath);
                             NFD_FreePath(outPath);
+                            openProject(chosen);
                         }
                     }
                     ImGui::Separator();
@@ -312,15 +317,16 @@ int main(int argc, char* argv[]) {
             ImGui::PopStyleVar();
 
             // --- 3. Windows ---
-            projectExplorer.render(engine.getAssetManager(), loadScenePath);
+            projectExplorer.render(engine.getAssetManager(), loadScenePath, openProject);
             sceneHierarchy.render(engine.getWorld(), undoRedo);
             inspector.render(sceneHierarchy.getSelectedEntity(), projectExplorer.getProjectPath(), undoRedo);
-            systemPanel.render();
+            systemPanel.render(engine.getSystemManager());
 
             // ImGui::ShowDemoWindow();
         });
     }
 
+    editorHost.shutdown();
     engine.shutdown();
     return 0;
 }

@@ -1,9 +1,13 @@
 #include "Levi/SceneSerializer.h"
 
+#include "Levi/ComponentRegistry.h"
 #include "Levi/Components.h"
 #include "Levi/ScriptComponent.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -13,86 +17,136 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 namespace Levi {
     namespace {
+
+        constexpr std::uint32_t kMaxEntities = 1000000u;
+        constexpr std::uint32_t kMaxComponentsPerEntity = 1024u;
+        constexpr std::uint32_t kMaxTagsPerEntity = 1024u;
+        constexpr std::uint32_t kMaxRelationshipsPerEntity = 1024u;
+        constexpr std::uint32_t kMaxScriptsPerEntity = 1024u;
+        constexpr std::uint32_t kMaxFieldsPerScript = 1024u;
+        constexpr std::size_t kMaxComponentPayloadBytes = 16u * 1024u * 1024u;
 
         struct ScriptRecord {
             std::string schema;
             std::map<std::string, ScriptValue> values;
         };
 
+        struct RelationshipRecord {
+            std::string relation;
+            std::int32_t targetIndex = -1;
+        };
+
         struct EntityRecord {
-            int parent = -1;
+            std::int32_t parent = -1;
             std::string name;
-            std::optional<Position2D> position;
-            std::optional<Scale2D> scale;
-            std::optional<Rotation2D> rotation;
-            std::optional<Sprite2D> sprite;
-            std::optional<AABBCollider2D> aabb;
-            std::optional<CircleCollider2D> circle;
-            std::optional<RigidBody2D> rigidBody;
-            std::optional<Camera2D> camera;
+            std::map<std::string, JsonValue> jsonComponents;
+            std::map<std::string, std::vector<unsigned char>> binaryComponents;
+            std::vector<std::string> tags;
+            std::vector<RelationshipRecord> relationships;
             std::vector<ScriptRecord> scripts;
         };
 
         using Scene = std::vector<EntityRecord>;
 
-        bool isSceneEntity(flecs::entity entity) {
-            if (!entity || !entity.is_alive()) return false;
-            if (flecs::strip_generation(entity.id()) < EcsFirstUserEntityId) return false;
-            const std::string path = entity.path().c_str();
-            if (path.rfind("::flecs", 0) == 0) return false;
-            if (entity.has(flecs::Module) || entity.has<flecs::Component>() || entity.has(flecs::System)) return false;
-            if (entity.has<ScriptComponentSchemaTag>()) return false;
-            const std::string name = entity.name().c_str();
-            if (!name.empty() && (name[0] == '$' || name == "World" || name == "Query" || name == "Observer"))
-                return false;
-            return name.empty() || ScriptComponentRegistry::getInstance().getSchema(name) == nullptr;
-        }
-
-        void captureEntity(flecs::entity entity, int parent, Scene& scene) {
+        void captureEntity(flecs::entity entity, int parent, const ComponentRegistry& registry, Scene& scene,
+                           std::vector<flecs::entity>& capturedEntities,
+                           std::unordered_map<flecs::entity_t, std::int32_t>& entityIndexMap) {
             EntityRecord record;
             record.parent = parent;
             record.name = entity.name().c_str();
-            if (const auto* value = entity.get<Position2D>()) record.position = *value;
-            if (const auto* value = entity.get<Scale2D>()) record.scale = *value;
-            if (const auto* value = entity.get<Rotation2D>()) record.rotation = *value;
-            if (const auto* value = entity.get<Sprite2D>()) record.sprite = *value;
-            if (const auto* value = entity.get<AABBCollider2D>()) record.aabb = *value;
-            if (const auto* value = entity.get<CircleCollider2D>()) record.circle = *value;
-            if (const auto* value = entity.get<RigidBody2D>()) record.rigidBody = *value;
-            if (const auto* value = entity.get<Camera2D>()) record.camera = *value;
+
+            for (const auto& codec : registry.components()) {
+                if (!codec.has || !codec.has(entity)) continue;
+                if (codec.serializeJson) {
+                    if (auto jsonVal = codec.serializeJson(entity)) {
+                        record.jsonComponents.emplace(codec.name, std::move(*jsonVal));
+                    }
+                }
+                if (codec.serializeBinary) {
+                    BinaryWriter writer;
+                    codec.serializeBinary(entity, writer);
+                    record.binaryComponents.emplace(codec.name, writer.takeBytes());
+                }
+            }
+
+            for (const auto& tag : registry.tags()) {
+                if (tag.has && tag.has(entity)) {
+                    record.tags.push_back(tag.name);
+                }
+            }
 
             const auto scriptId = entity.world().component<ScriptComponent>().id();
             entity.each(scriptId, flecs::Wildcard, [&record, &entity](flecs::id id) {
                 if (const auto* value = entity.get<ScriptComponent>(id.second())) {
                     ScriptRecord script;
-                    script.schema = id.second().name().c_str();
+                    script.schema =
+                        !value->schemaName.empty() ? value->schemaName : std::string(id.second().name().c_str());
                     for (const auto& [name, field] : value->values) script.values[name] = field;
                     record.scripts.push_back(std::move(script));
                 }
             });
 
-            const int index = static_cast<int>(scene.size());
+            const std::int32_t index = static_cast<std::int32_t>(scene.size());
+            entityIndexMap[entity.id()] = index;
+            capturedEntities.push_back(entity);
             scene.push_back(std::move(record));
-            entity.children([index, &scene](flecs::entity child) {
-                if (isSceneEntity(child)) captureEntity(child, index, scene);
+
+            std::vector<flecs::entity> children;
+            entity.children([&children](flecs::entity child) {
+                if (isSceneEntity(child)) children.push_back(child);
             });
+            for (const auto& child : children) {
+                captureEntity(child, index, registry, scene, capturedEntities, entityIndexMap);
+            }
         }
 
         Scene captureScene(flecs::world& world) {
+            const auto& registry = getComponentRegistry(world);
+            (void)world.component<SceneEntityTag>();
+            (void)world.component<ScriptComponentSchemaTag>();
+
             Scene scene;
-            auto roots = world.query_builder().without(flecs::ChildOf, flecs::Wildcard).build();
-            roots.each([&scene](flecs::entity entity) {
-                if (isSceneEntity(entity)) captureEntity(entity, -1, scene);
+            std::vector<flecs::entity> capturedEntities;
+            std::unordered_map<flecs::entity_t, std::int32_t> entityIndexMap;
+
+            std::vector<flecs::entity> roots;
+            auto q = world.query_builder().without(flecs::ChildOf, flecs::Wildcard).build();
+            q.each([&roots](flecs::entity entity) {
+                if (isSceneEntity(entity)) roots.push_back(entity);
             });
+            for (const auto& root : roots) {
+                captureEntity(root, -1, registry, scene, capturedEntities, entityIndexMap);
+            }
+
+            // Capture registered entity-to-entity relationships after all scene entities have indices.
+            for (std::size_t i = 0; i < capturedEntities.size(); ++i) {
+                const auto entity = capturedEntities[i];
+                for (const auto& rel : registry.relationships()) {
+                    const flecs::entity_t relId = rel.relationId(world);
+                    entity.each(relId, flecs::Wildcard, [&](flecs::id pairId) {
+                        const flecs::entity target = pairId.second();
+                        auto it = entityIndexMap.find(target.id());
+                        if (it != entityIndexMap.end()) {
+                            scene[i].relationships.push_back({rel.name, it->second});
+                        }
+                    });
+                }
+            }
+
             return scene;
         }
 
-        void clearScene(flecs::world& world) {
+        void clearSceneEntities(flecs::world& world) {
+            (void)world.component<SceneEntityTag>();
+            (void)world.component<ScriptComponentSchemaTag>();
+
             std::vector<flecs::entity_t> entities;
             auto roots = world.query_builder().without(flecs::ChildOf, flecs::Wildcard).build();
             roots.each([&entities](flecs::entity entity) {
@@ -103,53 +157,97 @@ namespace Levi {
                 if (isSceneEntity(entity)) entities.push_back(entity.id());
             });
             for (auto it = entities.rbegin(); it != entities.rend(); ++it) {
-                const auto id = *it;
-                auto entity = world.entity(id);
+                auto entity = world.entity(*it);
                 if (entity.is_alive()) entity.destruct();
             }
         }
 
-        void restoreScene(flecs::world& world, const Scene& scene) {
+        void validateSceneTopology(const Scene& scene) {
+            if (scene.size() > kMaxEntities) throw std::runtime_error("scene exceeds maximum entity limit");
+            for (std::size_t i = 0; i < scene.size(); ++i) {
+                const auto parent = scene[i].parent;
+                if (parent < -1 || (parent >= 0 && static_cast<std::size_t>(parent) >= i)) {
+                    throw std::runtime_error("invalid parent index in scene");
+                }
+                for (const auto& rel : scene[i].relationships) {
+                    if (rel.targetIndex < 0 || static_cast<std::size_t>(rel.targetIndex) >= scene.size()) {
+                        throw std::runtime_error("invalid relationship target index in scene");
+                    }
+                }
+            }
+        }
+
+        void restoreScene(flecs::world& world, const Scene& scene, bool fromBinaryPayload) {
+            validateSceneTopology(scene);
+
+            const auto& registry = getComponentRegistry(world);
             const bool deferred = world.is_deferred();
             if (deferred) world.defer_suspend();
-            clearScene(world);
+
+            clearSceneEntities(world);
 
             std::vector<flecs::entity> entities;
             entities.reserve(scene.size());
+
+            // Pass 1: create entities, hierarchy, names, components, tags, and Lua script components.
             for (const auto& record : scene) {
-                auto entity = world.entity();
+                auto entity = markSceneEntity(world.entity());
                 if (record.parent >= 0 && static_cast<std::size_t>(record.parent) < entities.size()) {
-                    entity.child_of(entities[record.parent]);
+                    entity.child_of(entities[static_cast<std::size_t>(record.parent)]);
                 }
-                if (!record.name.empty()) entity.set_name(record.name.c_str());
-                if (record.position) entity.set<Position2D>(*record.position);
-                if (record.scale) entity.set<Scale2D>(*record.scale);
-                if (record.rotation) entity.set<Rotation2D>(*record.rotation);
-                if (record.sprite) entity.set<Sprite2D>(*record.sprite);
-                if (record.aabb) entity.set<AABBCollider2D>(*record.aabb);
-                if (record.circle) entity.set<CircleCollider2D>(*record.circle);
-                if (record.rigidBody) entity.set<RigidBody2D>(*record.rigidBody);
-                if (record.camera) {
-                    Camera2D camera = *record.camera;
-                    camera.shakeIntensity = 0.0f;
-                    camera.shakeDuration = 0.0f;
-                    camera.shakeRemaining = 0.0f;
-                    camera.shakeClock = 0.0f;
-                    camera.shakeOffset = {};
-                    camera.shakeRotation = 0.0f;
-                    entity.set<Camera2D>(camera);
+                if (!record.name.empty()) {
+                    entity.set_name(record.name.c_str());
                 }
+
+                if (fromBinaryPayload) {
+                    for (const auto& [compName, bytes] : record.binaryComponents) {
+                        const auto* codec = registry.findComponent(compName);
+                        if (!codec || !codec->deserializeBinary) continue; // Gracefully ignore unknown components.
+                        BinaryReader reader(bytes);
+                        codec->deserializeBinary(entity, reader);
+                        if (!reader.eof()) {
+                            throw std::runtime_error("trailing bytes in binary component payload: " + compName);
+                        }
+                    }
+                } else {
+                    for (const auto& [compName, jsonVal] : record.jsonComponents) {
+                        const auto* codec = registry.findComponent(compName);
+                        if (!codec || !codec->deserializeJson) continue; // Gracefully ignore unknown components.
+                        codec->deserializeJson(entity, jsonVal);
+                    }
+                }
+
+                for (const auto& tagName : record.tags) {
+                    if (const auto* tag = registry.findTag(tagName); tag && tag->add) {
+                        tag->add(entity);
+                    }
+                }
+
                 for (const auto& script : record.scripts) {
-                    auto schema = world.entity(script.schema.c_str());
+                    auto schema = ensureScriptSchemaEntity(world, script.schema);
                     ScriptComponent component;
                     component.schemaName = script.schema;
                     for (const auto& [name, value] : script.values) component.values[name] = value;
                     entity.set<ScriptComponent>(schema, component);
                 }
+
                 entities.push_back(entity);
             }
+
+            // Pass 2: restore registered entity-to-entity relationships after all targets exist.
+            for (std::size_t i = 0; i < scene.size(); ++i) {
+                for (const auto& rel : scene[i].relationships) {
+                    const auto* meta = registry.findRelationship(rel.relation);
+                    if (!meta || !meta->relationId) continue;
+                    const flecs::entity_t relId = meta->relationId(world);
+                    entities[i].add(relId, entities[static_cast<std::size_t>(rel.targetIndex)].id());
+                }
+            }
+
             if (deferred) world.defer_resume();
         }
+
+        // --- JSON Serialization / Parsing ---
 
         std::string escapeJson(const std::string& value) {
             std::ostringstream out;
@@ -181,55 +279,74 @@ namespace Levi {
             return out.str();
         }
 
-        struct Json {
-            using Object = std::map<std::string, Json>;
-            using Array = std::vector<Json>;
-            std::variant<std::nullptr_t, bool, double, std::string, Array, Object> value;
-
-            const Object& object() const { return std::get<Object>(value); }
-            const Array& array() const { return std::get<Array>(value); }
-            const std::string& string() const { return std::get<std::string>(value); }
-            double number() const { return std::get<double>(value); }
-            bool boolean() const { return std::get<bool>(value); }
-            bool isNull() const { return std::holds_alternative<std::nullptr_t>(value); }
-            const Json& at(const std::string& key) const { return object().at(key); }
-        };
+        void writeJsonValue(std::ostream& out, const JsonValue& node) {
+            if (node.isNull()) {
+                out << "null";
+            } else if (node.isBool()) {
+                out << (node.boolean() ? "true" : "false");
+            } else if (node.isNumber()) {
+                out << node.number();
+            } else if (node.isString()) {
+                out << '"' << escapeJson(node.string()) << '"';
+            } else if (node.isArray()) {
+                out << '[';
+                const auto& arr = node.array();
+                for (std::size_t i = 0; i < arr.size(); ++i) {
+                    if (i > 0) out << ',';
+                    writeJsonValue(out, arr[i]);
+                }
+                out << ']';
+            } else if (node.isObject()) {
+                out << '{';
+                bool first = true;
+                for (const auto& [key, val] : node.object()) {
+                    if (!first) out << ',';
+                    first = false;
+                    out << '"' << escapeJson(key) << "\":";
+                    writeJsonValue(out, val);
+                }
+                out << '}';
+            }
+        }
 
         class JsonParser {
         public:
             explicit JsonParser(const std::string& source) : source_(source) {}
-            Json parse() {
-                Json result = parseValue();
+            JsonValue parse() {
+                JsonValue result = parseValue(0);
                 whitespace();
                 if (position_ != source_.size()) fail("unexpected trailing data");
                 return result;
             }
 
         private:
-            Json parseValue() {
+            static constexpr int kMaxDepth = 64;
+
+            JsonValue parseValue(int depth) {
+                if (depth > kMaxDepth) fail("json nesting depth exceeded");
                 whitespace();
                 if (position_ >= source_.size()) fail("unexpected end of input");
                 const char c = source_[position_];
-                if (c == '{') return Json{parseObject()};
-                if (c == '[') return Json{parseArray()};
-                if (c == '"') return Json{parseString()};
+                if (c == '{') return JsonValue{parseObject(depth + 1)};
+                if (c == '[') return JsonValue{parseArray(depth + 1)};
+                if (c == '"') return JsonValue{parseString()};
                 if (c == 't') {
                     literal("true");
-                    return Json{true};
+                    return JsonValue{true};
                 }
                 if (c == 'f') {
                     literal("false");
-                    return Json{false};
+                    return JsonValue{false};
                 }
                 if (c == 'n') {
                     literal("null");
-                    return Json{nullptr};
+                    return JsonValue{nullptr};
                 }
-                return Json{parseNumber()};
+                return JsonValue{parseNumber()};
             }
 
-            Json::Object parseObject() {
-                Json::Object result;
+            JsonValue::Object parseObject(int depth) {
+                JsonValue::Object result;
                 expect('{');
                 whitespace();
                 if (take('}')) return result;
@@ -237,7 +354,7 @@ namespace Levi {
                     whitespace();
                     const std::string key = parseString();
                     expect(':');
-                    result[key] = parseValue();
+                    result[key] = parseValue(depth);
                     whitespace();
                     if (take('}')) break;
                     expect(',');
@@ -245,13 +362,13 @@ namespace Levi {
                 return result;
             }
 
-            Json::Array parseArray() {
-                Json::Array result;
+            JsonValue::Array parseArray(int depth) {
+                JsonValue::Array result;
                 expect('[');
                 whitespace();
                 if (take(']')) return result;
                 while (true) {
-                    result.push_back(parseValue());
+                    result.push_back(parseValue(depth));
                     whitespace();
                     if (take(']')) break;
                     expect(',');
@@ -296,6 +413,33 @@ namespace Levi {
                     case 't':
                         result += '\t';
                         break;
+                    case 'u': {
+                        if (position_ + 4 > source_.size()) fail("truncated unicode escape");
+                        unsigned int code = 0;
+                        for (int i = 0; i < 4; ++i) {
+                            const char h = source_[position_++];
+                            code <<= 4u;
+                            if (h >= '0' && h <= '9')
+                                code |= static_cast<unsigned int>(h - '0');
+                            else if (h >= 'a' && h <= 'f')
+                                code |= static_cast<unsigned int>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F')
+                                code |= static_cast<unsigned int>(h - 'A' + 10);
+                            else
+                                fail("invalid hex digit in unicode escape");
+                        }
+                        if (code <= 0x7Fu) {
+                            result += static_cast<char>(code);
+                        } else if (code <= 0x7FFu) {
+                            result += static_cast<char>(0xC0u | (code >> 6u));
+                            result += static_cast<char>(0x80u | (code & 0x3Fu));
+                        } else {
+                            result += static_cast<char>(0xE0u | (code >> 12u));
+                            result += static_cast<char>(0x80u | ((code >> 6u) & 0x3Fu));
+                            result += static_cast<char>(0x80u | (code & 0x3Fu));
+                        }
+                        break;
+                    }
                     default:
                         fail("unsupported string escape");
                     }
@@ -313,7 +457,11 @@ namespace Levi {
                         break;
                 }
                 if (start == position_) fail("expected value");
-                return std::stod(source_.substr(start, position_ - start));
+                const std::string token = source_.substr(start, position_ - start);
+                std::size_t consumed = 0;
+                const double parsed = std::stod(token, &consumed);
+                if (consumed != token.size() || !std::isfinite(parsed)) fail("invalid number");
+                return parsed;
             }
 
             void whitespace() {
@@ -344,386 +492,468 @@ namespace Levi {
             std::size_t position_ = 0;
         };
 
-        void writeVector(std::ostream& out, const Vector2& value) {
-            out << '[' << value.x << ',' << value.y << ']';
-        }
-
         std::string sceneToJson(const Scene& scene) {
             std::ostringstream out;
             out << std::setprecision(std::numeric_limits<float>::max_digits10);
-            out << "{\n  \"format\": \"levi.scene\",\n  \"version\": 1,\n  \"entities\": [\n";
+            out << "{\n  \"format\": \"levi.scene\",\n  \"version\": 2,\n  \"entities\": [\n";
             for (std::size_t i = 0; i < scene.size(); ++i) {
                 const auto& entity = scene[i];
                 out << "    {\"parent\":" << entity.parent << ",\"name\":\"" << escapeJson(entity.name)
                     << "\",\"components\":{";
-                bool first = true;
-                auto key = [&](const char* name) {
-                    if (!first) out << ',';
-                    first = false;
-                    out << '"' << name << "\":";
-                };
-                if (entity.position) {
-                    key("Position2D");
-                    writeVector(out, *entity.position);
+                bool firstComp = true;
+                for (const auto& [compName, compVal] : entity.jsonComponents) {
+                    if (!firstComp) out << ',';
+                    firstComp = false;
+                    out << '"' << escapeJson(compName) << "\":";
+                    writeJsonValue(out, compVal);
                 }
-                if (entity.scale) {
-                    key("Scale2D");
-                    writeVector(out, *entity.scale);
+                out << "},\"tags\":[";
+                for (std::size_t t = 0; t < entity.tags.size(); ++t) {
+                    if (t > 0) out << ',';
+                    out << '"' << escapeJson(entity.tags[t]) << '"';
                 }
-                if (entity.rotation) {
-                    key("Rotation2D");
-                    out << '[' << entity.rotation->angle << ',';
-                    writeVector(out, entity.rotation->pivot);
-                    out << ',' << static_cast<int>(entity.rotation->pivotType) << ']';
+                out << "],\"relationships\":[";
+                for (std::size_t r = 0; r < entity.relationships.size(); ++r) {
+                    if (r > 0) out << ',';
+                    out << "{\"relation\":\"" << escapeJson(entity.relationships[r].relation)
+                        << "\",\"target\":" << entity.relationships[r].targetIndex << '}';
                 }
-                if (entity.sprite) {
-                    key("Sprite2D");
-                    out << "{\"texture\":\"" << escapeJson(entity.sprite->texturePath) << "\",\"size\":";
-                    writeVector(out, entity.sprite->size);
-                    out << '}';
-                }
-                if (entity.aabb) {
-                    key("AABBCollider2D");
-                    out << "{\"size\":";
-                    writeVector(out, entity.aabb->size);
-                    out << ",\"offset\":";
-                    writeVector(out, entity.aabb->offset);
-                    out << '}';
-                }
-                if (entity.circle) {
-                    key("CircleCollider2D");
-                    out << "{\"radius\":" << entity.circle->radius << ",\"offset\":";
-                    writeVector(out, entity.circle->offset);
-                    out << '}';
-                }
-                if (entity.rigidBody) {
-                    key("RigidBody2D");
-                    out << "{\"type\":" << static_cast<int>(entity.rigidBody->type) << ",\"linearVelocity\":";
-                    writeVector(out, entity.rigidBody->linearVelocity);
-                    out << ",\"angularVelocity\":" << entity.rigidBody->angularVelocity
-                        << ",\"gravityScale\":" << entity.rigidBody->gravityScale
-                        << ",\"linearDamping\":" << entity.rigidBody->linearDamping
-                        << ",\"angularDamping\":" << entity.rigidBody->angularDamping
-                        << ",\"density\":" << entity.rigidBody->density
-                        << ",\"friction\":" << entity.rigidBody->friction
-                        << ",\"restitution\":" << entity.rigidBody->restitution
-                        << ",\"fixedRotation\":" << (entity.rigidBody->fixedRotation ? "true" : "false")
-                        << ",\"bullet\":" << (entity.rigidBody->bullet ? "true" : "false")
-                        << ",\"enabled\":" << (entity.rigidBody->enabled ? "true" : "false")
-                        << ",\"sensor\":" << (entity.rigidBody->sensor ? "true" : "false")
-                        << ",\"categoryBits\":" << entity.rigidBody->categoryBits
-                        << ",\"maskBits\":" << entity.rigidBody->maskBits << '}';
-                }
-                if (entity.camera) {
-                    key("Camera2D");
-                    out << "{\"zoom\":" << entity.camera->zoom
-                        << ",\"active\":" << (entity.camera->active ? "true" : "false")
-                        << ",\"maxShakeOffset\":" << entity.camera->maxShakeOffset
-                        << ",\"maxShakeRotation\":" << entity.camera->maxShakeRotation << '}';
-                }
-                out << "},\"scripts\":[";
+                out << "],\"scripts\":[";
                 for (std::size_t s = 0; s < entity.scripts.size(); ++s) {
+                    if (s > 0) out << ',';
                     const auto& script = entity.scripts[s];
-                    if (s) out << ',';
                     out << "{\"schema\":\"" << escapeJson(script.schema) << "\",\"values\":{";
-                    bool firstValue = true;
+                    bool firstVal = true;
                     for (const auto& [name, value] : script.values) {
-                        if (!firstValue) out << ',';
-                        firstValue = false;
-                        out << '"' << escapeJson(name) << "\":{";
+                        if (!firstVal) out << ',';
+                        firstVal = false;
+                        out << '"' << escapeJson(name) << "\":";
                         std::visit(
                             [&out](const auto& item) {
                                 using T = std::decay_t<decltype(item)>;
                                 if constexpr (std::is_same_v<T, float>)
-                                    out << "\"type\":\"float\",\"value\":" << item;
+                                    out << "{\"t\":\"f\",\"v\":" << item << '}';
                                 else if constexpr (std::is_same_v<T, int>)
-                                    out << "\"type\":\"int\",\"value\":" << item;
-                                else if constexpr (std::is_same_v<T, bool>)
-                                    out << "\"type\":\"bool\",\"value\":" << (item ? "true" : "false");
+                                    out << "{\"t\":\"i\",\"v\":" << item << '}';
+                                else if constexpr (std::is_same_v<T, std::string>)
+                                    out << "{\"t\":\"s\",\"v\":\"" << escapeJson(item) << "\"}";
                                 else
-                                    out << "\"type\":\"string\",\"value\":\"" << escapeJson(item) << '"';
+                                    out << "{\"t\":\"b\",\"v\":" << (item ? "true" : "false") << '}';
                             },
                             value);
-                        out << '}';
                     }
                     out << "}}";
                 }
-                out << "]}" << (i + 1 < scene.size() ? "," : "") << '\n';
+                out << "]}" << (i + 1 < scene.size() ? ",\n" : "\n");
             }
             out << "  ]\n}\n";
             return out.str();
         }
 
-        Vector2 readVector(const Json& json) {
-            const auto& values = json.array();
-            if (values.size() != 2) throw std::runtime_error("expected Vector2 array");
-            return {static_cast<float>(values[0].number()), static_cast<float>(values[1].number())};
-        }
-
         Scene sceneFromJson(const std::string& source) {
-            const Json root = JsonParser(source).parse();
-            if (root.at("format").string() != "levi.scene" || static_cast<int>(root.at("version").number()) != 1) {
-                throw std::runtime_error("unsupported scene format or version");
-            }
+            const JsonValue root = JsonParser(source).parse();
+            if (root.at("format").string() != "levi.scene") throw std::runtime_error("unsupported scene format");
+            const int version = static_cast<int>(root.at("version").number());
+            if (version != 1 && version != 2) throw std::runtime_error("unsupported scene version");
+
+            const auto& entitiesJson = root.at("entities").array();
+            if (entitiesJson.size() > kMaxEntities) throw std::runtime_error("scene exceeds entity limit");
+
             Scene scene;
-            for (const auto& entityJson : root.at("entities").array()) {
-                EntityRecord entity;
-                entity.parent = static_cast<int>(entityJson.at("parent").number());
-                entity.name = entityJson.at("name").string();
-                const auto& components = entityJson.at("components").object();
-                if (auto it = components.find("Position2D"); it != components.end()) {
-                    auto v = readVector(it->second);
-                    entity.position = Position2D{v.x, v.y};
+            scene.reserve(entitiesJson.size());
+            for (const auto& item : entitiesJson) {
+                EntityRecord record;
+                record.parent = static_cast<std::int32_t>(item.at("parent").number());
+                record.name = item.at("name").string();
+
+                const auto& comps = item.at("components").object();
+                if (comps.size() > kMaxComponentsPerEntity) throw std::runtime_error("entity exceeds component limit");
+                for (const auto& [compName, compJson] : comps) {
+                    record.jsonComponents.emplace(compName, compJson);
                 }
-                if (auto it = components.find("Scale2D"); it != components.end()) {
-                    auto v = readVector(it->second);
-                    entity.scale = Scale2D{v.x, v.y};
+
+                if (const auto& obj = item.object(); obj.count("tags")) {
+                    const auto& tagsArr = obj.at("tags").array();
+                    if (tagsArr.size() > kMaxTagsPerEntity) throw std::runtime_error("entity exceeds tag limit");
+                    for (const auto& tagVal : tagsArr) record.tags.push_back(tagVal.string());
                 }
-                if (auto it = components.find("Rotation2D"); it != components.end()) {
-                    const auto& a = it->second.array();
-                    entity.rotation = Rotation2D{static_cast<float>(a.at(0).number()), readVector(a.at(1)),
-                                                 static_cast<PivotType>(static_cast<int>(a.at(2).number()))};
-                }
-                if (auto it = components.find("Sprite2D"); it != components.end()) {
-                    entity.sprite = Sprite2D{it->second.at("texture").string(), readVector(it->second.at("size"))};
-                }
-                if (auto it = components.find("AABBCollider2D"); it != components.end()) {
-                    entity.aabb =
-                        AABBCollider2D{readVector(it->second.at("size")), readVector(it->second.at("offset"))};
-                }
-                if (auto it = components.find("CircleCollider2D"); it != components.end()) {
-                    entity.circle = CircleCollider2D{static_cast<float>(it->second.at("radius").number()),
-                                                     readVector(it->second.at("offset"))};
-                }
-                if (auto it = components.find("RigidBody2D"); it != components.end()) {
-                    RigidBody2D body;
-                    body.type = static_cast<RigidBodyType2D>(static_cast<int>(it->second.at("type").number()));
-                    body.linearVelocity = readVector(it->second.at("linearVelocity"));
-                    body.angularVelocity = static_cast<float>(it->second.at("angularVelocity").number());
-                    body.gravityScale = static_cast<float>(it->second.at("gravityScale").number());
-                    body.linearDamping = static_cast<float>(it->second.at("linearDamping").number());
-                    body.angularDamping = static_cast<float>(it->second.at("angularDamping").number());
-                    body.density = static_cast<float>(it->second.at("density").number());
-                    body.friction = static_cast<float>(it->second.at("friction").number());
-                    body.restitution = static_cast<float>(it->second.at("restitution").number());
-                    body.fixedRotation = it->second.at("fixedRotation").boolean();
-                    body.bullet = it->second.at("bullet").boolean();
-                    body.enabled = it->second.at("enabled").boolean();
-                    body.sensor = it->second.at("sensor").boolean();
-                    body.categoryBits = static_cast<std::uint32_t>(it->second.at("categoryBits").number());
-                    body.maskBits = static_cast<std::uint32_t>(it->second.at("maskBits").number());
-                    entity.rigidBody = body;
-                }
-                if (auto it = components.find("Camera2D"); it != components.end()) {
-                    Camera2D camera;
-                    camera.zoom = static_cast<float>(it->second.at("zoom").number());
-                    camera.active = it->second.at("active").boolean();
-                    camera.maxShakeOffset = static_cast<float>(it->second.at("maxShakeOffset").number());
-                    camera.maxShakeRotation = static_cast<float>(it->second.at("maxShakeRotation").number());
-                    entity.camera = camera;
-                }
-                for (const auto& scriptJson : entityJson.at("scripts").array()) {
-                    ScriptRecord script;
-                    script.schema = scriptJson.at("schema").string();
-                    for (const auto& [name, field] : scriptJson.at("values").object()) {
-                        const std::string type = field.at("type").string();
-                        if (type == "float")
-                            script.values[name] = static_cast<float>(field.at("value").number());
-                        else if (type == "int")
-                            script.values[name] = static_cast<int>(field.at("value").number());
-                        else if (type == "bool")
-                            script.values[name] = field.at("value").boolean();
-                        else if (type == "string")
-                            script.values[name] = field.at("value").string();
-                        else
-                            throw std::runtime_error("unsupported script value type: " + type);
+
+                if (const auto& obj = item.object(); obj.count("relationships")) {
+                    const auto& relArr = obj.at("relationships").array();
+                    if (relArr.size() > kMaxRelationshipsPerEntity)
+                        throw std::runtime_error("entity exceeds relationship limit");
+                    for (const auto& relVal : relArr) {
+                        record.relationships.push_back(
+                            {relVal.at("relation").string(), static_cast<std::int32_t>(relVal.at("target").number())});
                     }
-                    entity.scripts.push_back(std::move(script));
                 }
-                scene.push_back(std::move(entity));
+
+                if (const auto& obj = item.object(); obj.count("scripts")) {
+                    const auto& scriptsArr = obj.at("scripts").array();
+                    if (scriptsArr.size() > kMaxScriptsPerEntity)
+                        throw std::runtime_error("entity exceeds script limit");
+                    for (const auto& scriptItem : scriptsArr) {
+                        ScriptRecord script;
+                        script.schema = scriptItem.at("schema").string();
+                        const auto& vals = scriptItem.at("values").object();
+                        if (vals.size() > kMaxFieldsPerScript)
+                            throw std::runtime_error("script exceeds field count limit");
+                        for (const auto& [name, entry] : vals) {
+                            const auto& type = entry.at("t").string();
+                            const auto& value = entry.at("v");
+                            if (type == "f")
+                                script.values[name] = static_cast<float>(value.number());
+                            else if (type == "i")
+                                script.values[name] = static_cast<int>(value.number());
+                            else if (type == "s")
+                                script.values[name] = value.string();
+                            else if (type == "b")
+                                script.values[name] = value.boolean();
+                            else
+                                throw std::runtime_error("unsupported script value type");
+                        }
+                        record.scripts.push_back(std::move(script));
+                    }
+                }
+
+                scene.push_back(std::move(record));
             }
             return scene;
         }
 
-        template <typename T> void binaryWrite(std::vector<unsigned char>& out, const T& value) {
-            const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
-            out.insert(out.end(), bytes, bytes + sizeof(T));
-        }
-
-        void binaryWriteString(std::vector<unsigned char>& out, const std::string& value) {
-            const auto size = static_cast<std::uint32_t>(value.size());
-            binaryWrite(out, size);
-            out.insert(out.end(), value.begin(), value.end());
-        }
-
-        class BinaryReader {
-        public:
-            explicit BinaryReader(const std::vector<unsigned char>& data) : data_(data) {}
-            template <typename T> T read() {
-                if (position_ + sizeof(T) > data_.size()) throw std::runtime_error("truncated binary scene");
-                T result;
-                std::memcpy(&result, data_.data() + position_, sizeof(T));
-                position_ += sizeof(T);
-                return result;
-            }
-            std::string string() {
-                const auto size = read<std::uint32_t>();
-                if (position_ + size > data_.size()) throw std::runtime_error("truncated binary string");
-                std::string result(reinterpret_cast<const char*>(data_.data() + position_), size);
-                position_ += size;
-                return result;
-            }
-
-        private:
-            const std::vector<unsigned char>& data_;
-            std::size_t position_ = 0;
-        };
+        // --- Portable Field-Wise Binary Format (LEVISCN2) + Legacy LEVISCN1 Migration ---
 
         std::vector<unsigned char> sceneToBinary(const Scene& scene) {
-            std::vector<unsigned char> out{'L', 'E', 'V', 'I', 'S', 'C', 'N', '1'};
-            binaryWrite(out, static_cast<std::uint32_t>(scene.size()));
+            BinaryWriter out;
+            const unsigned char magic[8] = {'L', 'E', 'V', 'I', 'S', 'C', 'N', '2'};
+            out.writeBytes(magic, 8);
+            out.writeU32(2u); // Format version 2 (portable little-endian, length-prefixed components)
+            out.writeU32(static_cast<std::uint32_t>(scene.size()));
+
             for (const auto& entity : scene) {
-                binaryWrite(out, static_cast<std::int32_t>(entity.parent));
-                binaryWriteString(out, entity.name);
-                std::uint8_t mask = (entity.position ? 1 : 0) | (entity.scale ? 2 : 0) | (entity.rotation ? 4 : 0) |
-                                    (entity.sprite ? 8 : 0) | (entity.aabb ? 16 : 0) | (entity.circle ? 32 : 0) |
-                                    (entity.camera ? 64 : 0) | (entity.rigidBody ? 128 : 0);
-                binaryWrite(out, mask);
-                if (entity.position) binaryWrite(out, *entity.position);
-                if (entity.scale) binaryWrite(out, *entity.scale);
-                if (entity.rotation) binaryWrite(out, *entity.rotation);
-                if (entity.sprite) {
-                    binaryWriteString(out, entity.sprite->texturePath);
-                    binaryWrite(out, entity.sprite->size);
+                out.writeI32(entity.parent);
+                out.writeString(entity.name);
+
+                out.writeU32(static_cast<std::uint32_t>(entity.binaryComponents.size()));
+                for (const auto& [compName, payload] : entity.binaryComponents) {
+                    if (payload.size() > kMaxComponentPayloadBytes) {
+                        throw std::runtime_error("component binary payload exceeds limit: " + compName);
+                    }
+                    out.writeString(compName);
+                    out.writeU32(static_cast<std::uint32_t>(payload.size()));
+                    out.writeBytes(payload.data(), payload.size());
                 }
-                if (entity.aabb) binaryWrite(out, *entity.aabb);
-                if (entity.circle) binaryWrite(out, *entity.circle);
-                if (entity.camera) {
-                    binaryWrite(out, entity.camera->zoom);
-                    binaryWrite(out, static_cast<std::uint8_t>(entity.camera->active ? 1 : 0));
-                    binaryWrite(out, entity.camera->maxShakeOffset);
-                    binaryWrite(out, entity.camera->maxShakeRotation);
+
+                out.writeU32(static_cast<std::uint32_t>(entity.tags.size()));
+                for (const auto& tag : entity.tags) out.writeString(tag);
+
+                out.writeU32(static_cast<std::uint32_t>(entity.relationships.size()));
+                for (const auto& rel : entity.relationships) {
+                    out.writeString(rel.relation);
+                    out.writeI32(rel.targetIndex);
                 }
-                if (entity.rigidBody) {
-                    binaryWrite(out, static_cast<std::uint8_t>(entity.rigidBody->type));
-                    binaryWrite(out, entity.rigidBody->linearVelocity);
-                    binaryWrite(out, entity.rigidBody->angularVelocity);
-                    binaryWrite(out, entity.rigidBody->gravityScale);
-                    binaryWrite(out, entity.rigidBody->linearDamping);
-                    binaryWrite(out, entity.rigidBody->angularDamping);
-                    binaryWrite(out, entity.rigidBody->density);
-                    binaryWrite(out, entity.rigidBody->friction);
-                    binaryWrite(out, entity.rigidBody->restitution);
-                    binaryWrite(out, static_cast<std::uint8_t>(entity.rigidBody->fixedRotation));
-                    binaryWrite(out, static_cast<std::uint8_t>(entity.rigidBody->bullet));
-                    binaryWrite(out, static_cast<std::uint8_t>(entity.rigidBody->enabled));
-                    binaryWrite(out, static_cast<std::uint8_t>(entity.rigidBody->sensor));
-                    binaryWrite(out, entity.rigidBody->categoryBits);
-                    binaryWrite(out, entity.rigidBody->maskBits);
-                }
-                binaryWrite(out, static_cast<std::uint32_t>(entity.scripts.size()));
+
+                out.writeU32(static_cast<std::uint32_t>(entity.scripts.size()));
                 for (const auto& script : entity.scripts) {
-                    binaryWriteString(out, script.schema);
-                    binaryWrite(out, static_cast<std::uint32_t>(script.values.size()));
+                    out.writeString(script.schema);
+                    out.writeU32(static_cast<std::uint32_t>(script.values.size()));
                     for (const auto& [name, value] : script.values) {
-                        binaryWriteString(out, name);
-                        binaryWrite(out, static_cast<std::uint8_t>(value.index()));
+                        out.writeString(name);
+                        out.writeU8(static_cast<std::uint8_t>(value.index()));
                         std::visit(
                             [&out](const auto& item) {
                                 using T = std::decay_t<decltype(item)>;
-                                if constexpr (std::is_same_v<T, std::string>)
-                                    binaryWriteString(out, item);
+                                if constexpr (std::is_same_v<T, float>)
+                                    out.writeF32(item);
+                                else if constexpr (std::is_same_v<T, int>)
+                                    out.writeI32(static_cast<std::int32_t>(item));
+                                else if constexpr (std::is_same_v<T, std::string>)
+                                    out.writeString(item);
                                 else
-                                    binaryWrite(out, item);
+                                    out.writeBool(item);
                             },
                             value);
                     }
                 }
             }
-            return out;
+            return out.takeBytes();
         }
 
-        Scene sceneFromBinary(const std::vector<unsigned char>& data) {
-            if (data.size() < 8 || std::memcmp(data.data(), "LEVISCN1", 8) != 0)
-                throw std::runtime_error("invalid binary scene header");
-            std::vector<unsigned char> payload(data.begin() + 8, data.end());
-            BinaryReader reader(payload);
+        Scene sceneFromBinaryV2(const unsigned char* payload, std::size_t size) {
+            BinaryReader reader(payload, size);
+            const std::uint32_t version = reader.readU32();
+            if (version != 2u) throw std::runtime_error("unsupported LEVISCN2 version");
+
+            const std::uint32_t count = reader.readU32();
+            if (count > kMaxEntities) throw std::runtime_error("binary scene exceeds maximum entity count");
+
             Scene scene;
-            const auto count = reader.read<std::uint32_t>();
             scene.reserve(count);
             for (std::uint32_t i = 0; i < count; ++i) {
                 EntityRecord entity;
-                entity.parent = reader.read<std::int32_t>();
-                entity.name = reader.string();
-                const auto mask = reader.read<std::uint8_t>();
-                if (mask & 1) entity.position = reader.read<Position2D>();
-                if (mask & 2) entity.scale = reader.read<Scale2D>();
-                if (mask & 4) entity.rotation = reader.read<Rotation2D>();
-                if (mask & 8) entity.sprite = Sprite2D{reader.string(), reader.read<Vector2>()};
-                if (mask & 16) entity.aabb = reader.read<AABBCollider2D>();
-                if (mask & 32) entity.circle = reader.read<CircleCollider2D>();
-                if (mask & 64) {
-                    Camera2D camera;
-                    camera.zoom = reader.read<float>();
-                    camera.active = reader.read<std::uint8_t>() != 0;
-                    camera.maxShakeOffset = reader.read<float>();
-                    camera.maxShakeRotation = reader.read<float>();
-                    entity.camera = camera;
+                entity.parent = reader.readI32();
+                entity.name = reader.readString();
+
+                const std::uint32_t compCount = reader.readU32();
+                if (compCount > kMaxComponentsPerEntity)
+                    throw std::runtime_error("binary entity exceeds component limit");
+                for (std::uint32_t c = 0; c < compCount; ++c) {
+                    const std::string compName = reader.readString();
+                    const std::uint32_t payloadSize = reader.readU32();
+                    entity.binaryComponents.emplace(compName, reader.readBytes(payloadSize, kMaxComponentPayloadBytes));
                 }
-                if (mask & 128) {
-                    RigidBody2D body;
-                    body.type = static_cast<RigidBodyType2D>(reader.read<std::uint8_t>());
-                    body.linearVelocity = reader.read<Vector2>();
-                    body.angularVelocity = reader.read<float>();
-                    body.gravityScale = reader.read<float>();
-                    body.linearDamping = reader.read<float>();
-                    body.angularDamping = reader.read<float>();
-                    body.density = reader.read<float>();
-                    body.friction = reader.read<float>();
-                    body.restitution = reader.read<float>();
-                    body.fixedRotation = reader.read<std::uint8_t>() != 0;
-                    body.bullet = reader.read<std::uint8_t>() != 0;
-                    body.enabled = reader.read<std::uint8_t>() != 0;
-                    body.sensor = reader.read<std::uint8_t>() != 0;
-                    body.categoryBits = reader.read<std::uint32_t>();
-                    body.maskBits = reader.read<std::uint32_t>();
-                    entity.rigidBody = body;
+
+                const std::uint32_t tagCount = reader.readU32();
+                if (tagCount > kMaxTagsPerEntity) throw std::runtime_error("binary entity exceeds tag limit");
+                for (std::uint32_t t = 0; t < tagCount; ++t) entity.tags.push_back(reader.readString());
+
+                const std::uint32_t relCount = reader.readU32();
+                if (relCount > kMaxRelationshipsPerEntity)
+                    throw std::runtime_error("binary entity exceeds relationship limit");
+                for (std::uint32_t r = 0; r < relCount; ++r) {
+                    const std::string relation = reader.readString();
+                    const std::int32_t target = reader.readI32();
+                    entity.relationships.push_back({relation, target});
                 }
-                const auto scriptCount = reader.read<std::uint32_t>();
+
+                const std::uint32_t scriptCount = reader.readU32();
+                if (scriptCount > kMaxScriptsPerEntity) throw std::runtime_error("binary entity exceeds script limit");
                 for (std::uint32_t s = 0; s < scriptCount; ++s) {
                     ScriptRecord script;
-                    script.schema = reader.string();
-                    const auto valueCount = reader.read<std::uint32_t>();
+                    script.schema = reader.readString();
+                    const std::uint32_t valueCount = reader.readU32();
+                    if (valueCount > kMaxFieldsPerScript) throw std::runtime_error("binary script exceeds field limit");
                     for (std::uint32_t v = 0; v < valueCount; ++v) {
-                        const std::string name = reader.string();
-                        switch (reader.read<std::uint8_t>()) {
+                        const std::string name = reader.readString();
+                        switch (reader.readU8()) {
                         case 0:
-                            script.values[name] = reader.read<float>();
+                            script.values[name] = reader.readF32();
                             break;
                         case 1:
-                            script.values[name] = reader.read<int>();
+                            script.values[name] = static_cast<int>(reader.readI32());
                             break;
                         case 2:
-                            script.values[name] = reader.string();
+                            script.values[name] = reader.readString();
                             break;
                         case 3:
-                            script.values[name] = reader.read<bool>();
+                            script.values[name] = reader.readBool();
                             break;
                         default:
-                            throw std::runtime_error("invalid binary script value");
+                            throw std::runtime_error("invalid binary script value type");
                         }
                     }
                     entity.scripts.push_back(std::move(script));
                 }
+
                 scene.push_back(std::move(entity));
             }
+
+            if (!reader.eof()) throw std::runtime_error("trailing bytes in binary scene");
             return scene;
+        }
+
+        // Legacy LEVISCN1 reader for format migration of older binary scenes.
+        Scene sceneFromBinaryV1(const unsigned char* payload, std::size_t size) {
+            BinaryReader reader(payload, size);
+            const std::uint32_t count = reader.readU32();
+            if (count > kMaxEntities) throw std::runtime_error("legacy binary scene exceeds maximum entity count");
+
+            Scene scene;
+            scene.reserve(count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                EntityRecord entity;
+                entity.parent = reader.readI32();
+                entity.name = reader.readString();
+                const std::uint8_t mask = reader.readU8();
+
+                auto packF32Pair = [&](const char* compName) {
+                    BinaryWriter w;
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    entity.binaryComponents.emplace(compName, w.takeBytes());
+                };
+
+                if (mask & 1u) packF32Pair("Position2D");
+                if (mask & 2u) packF32Pair("Scale2D");
+                if (mask & 4u) {
+                    // Legacy LEVISCN1 wrote Rotation2D as angle (f32), pivot (f32, f32), pivotType (int32).
+                    BinaryWriter w;
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeU8(static_cast<std::uint8_t>(reader.readI32()));
+                    entity.binaryComponents.emplace("Rotation2D", w.takeBytes());
+                }
+                if (mask & 8u) {
+                    BinaryWriter w;
+                    w.writeString(reader.readString());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    entity.binaryComponents.emplace("Sprite2D", w.takeBytes());
+                }
+                if (mask & 16u) {
+                    BinaryWriter w;
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    entity.binaryComponents.emplace("AABBCollider2D", w.takeBytes());
+                }
+                if (mask & 32u) {
+                    BinaryWriter w;
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    entity.binaryComponents.emplace("CircleCollider2D", w.takeBytes());
+                }
+                if (mask & 64u) {
+                    BinaryWriter w;
+                    w.writeF32(reader.readF32());
+                    w.writeBool(reader.readU8() != 0u);
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    entity.binaryComponents.emplace("Camera2D", w.takeBytes());
+                }
+                if (mask & 128u) {
+                    BinaryWriter w;
+                    w.writeU8(reader.readU8());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeF32(reader.readF32());
+                    w.writeBool(reader.readU8() != 0u);
+                    w.writeBool(reader.readU8() != 0u);
+                    w.writeBool(reader.readU8() != 0u);
+                    w.writeBool(reader.readU8() != 0u);
+                    w.writeU32(reader.readU32());
+                    w.writeU32(reader.readU32());
+                    entity.binaryComponents.emplace("RigidBody2D", w.takeBytes());
+                }
+
+                const std::uint32_t scriptCount = reader.readU32();
+                if (scriptCount > kMaxScriptsPerEntity)
+                    throw std::runtime_error("legacy binary entity exceeds script limit");
+                for (std::uint32_t s = 0; s < scriptCount; ++s) {
+                    ScriptRecord script;
+                    script.schema = reader.readString();
+                    const std::uint32_t valueCount = reader.readU32();
+                    if (valueCount > kMaxFieldsPerScript)
+                        throw std::runtime_error("legacy binary script exceeds field limit");
+                    for (std::uint32_t v = 0; v < valueCount; ++v) {
+                        const std::string name = reader.readString();
+                        switch (reader.readU8()) {
+                        case 0:
+                            script.values[name] = reader.readF32();
+                            break;
+                        case 1:
+                            script.values[name] = static_cast<int>(reader.readI32());
+                            break;
+                        case 2:
+                            script.values[name] = reader.readString();
+                            break;
+                        case 3:
+                            script.values[name] = reader.readBool();
+                            break;
+                        default:
+                            throw std::runtime_error("invalid legacy binary script value");
+                        }
+                    }
+                    entity.scripts.push_back(std::move(script));
+                }
+
+                scene.push_back(std::move(entity));
+            }
+
+            if (!reader.eof()) throw std::runtime_error("trailing bytes in legacy binary scene");
+            return scene;
+        }
+
+        Scene sceneFromBinary(const std::vector<unsigned char>& data) {
+            if (data.size() < 8) throw std::runtime_error("invalid binary scene header");
+            if (std::memcmp(data.data(), "LEVISCN2", 8) == 0) {
+                return sceneFromBinaryV2(data.data() + 8, data.size() - 8);
+            }
+            if (std::memcmp(data.data(), "LEVISCN1", 8) == 0) {
+                return sceneFromBinaryV1(data.data() + 8, data.size() - 8);
+            }
+            throw std::runtime_error("invalid binary scene header");
         }
 
         bool setError(std::string* error, const std::string& value) {
             if (error) *error = value;
             return false;
         }
+
+        // Writes data to a sibling temporary file and atomically swaps it into place
+        // (using a backup when replacing an existing file on Windows) so a failed write
+        // can never truncate the active scene file.
+        bool writeFileAtomically(const std::filesystem::path& targetPath, const char* data, std::size_t size,
+                                 std::string* error) {
+            try {
+                if (targetPath.has_parent_path()) {
+                    std::filesystem::create_directories(targetPath.parent_path());
+                }
+
+                static std::atomic_uint64_t tempCounter{1};
+                const std::string suffix =
+                    ".tmp." + std::to_string(tempCounter.fetch_add(1, std::memory_order_relaxed));
+                const std::filesystem::path tempPath(targetPath.string() + suffix);
+                const std::filesystem::path backupPath(targetPath.string() + ".bak");
+
+                {
+                    std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
+                    if (!file) return setError(error, "cannot open temporary scene file: " + tempPath.string());
+                    file.write(data, static_cast<std::streamsize>(size));
+                    file.flush();
+                    if (!file.good()) {
+                        file.close();
+                        std::error_code rmEc;
+                        std::filesystem::remove(tempPath, rmEc);
+                        return setError(error, "failed writing temporary scene file: " + tempPath.string());
+                    }
+                }
+
+                std::error_code ec;
+                const bool targetExists = std::filesystem::exists(targetPath, ec) && !ec;
+                if (targetExists) {
+                    std::filesystem::remove(backupPath, ec);
+                    ec.clear();
+                    std::filesystem::rename(targetPath, backupPath, ec);
+                    if (ec) {
+                        std::error_code rmEc;
+                        std::filesystem::remove(tempPath, rmEc);
+                        return setError(error, "failed backing up existing scene file: " + ec.message());
+                    }
+                }
+
+                ec.clear();
+                std::filesystem::rename(tempPath, targetPath, ec);
+                if (ec) {
+                    const std::string renameError = ec.message();
+                    if (targetExists) {
+                        std::error_code restoreEc;
+                        std::filesystem::rename(backupPath, targetPath, restoreEc);
+                    }
+                    std::error_code rmEc;
+                    std::filesystem::remove(tempPath, rmEc);
+                    return setError(error, "failed committing scene file: " + renameError);
+                }
+
+                if (targetExists) {
+                    std::error_code rmEc;
+                    std::filesystem::remove(backupPath, rmEc);
+                }
+                return true;
+            } catch (const std::exception& exception) {
+                return setError(error, exception.what());
+            }
+        }
+
     } // namespace
 
     std::string SceneSerializer::toJson(flecs::world& world) {
@@ -732,7 +962,7 @@ namespace Levi {
 
     bool SceneSerializer::fromJson(flecs::world& world, const std::string& json, std::string* error) {
         try {
-            restoreScene(world, sceneFromJson(json));
+            restoreScene(world, sceneFromJson(json), false);
             return true;
         } catch (const std::exception& exception) {
             return setError(error, exception.what());
@@ -741,11 +971,8 @@ namespace Levi {
 
     bool SceneSerializer::saveJson(flecs::world& world, const std::filesystem::path& path, std::string* error) {
         try {
-            if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
-            std::ofstream file(path, std::ios::binary);
-            if (!file) return setError(error, "cannot open scene for writing: " + path.string());
-            file << toJson(world);
-            return file.good() || setError(error, "failed writing scene: " + path.string());
+            const std::string payload = toJson(world);
+            return writeFileAtomically(path, payload.data(), payload.size(), error);
         } catch (const std::exception& exception) {
             return setError(error, exception.what());
         }
@@ -765,7 +992,7 @@ namespace Levi {
 
     bool SceneSerializer::fromBinary(flecs::world& world, const std::vector<unsigned char>& data, std::string* error) {
         try {
-            restoreScene(world, sceneFromBinary(data));
+            restoreScene(world, sceneFromBinary(data), true);
             return true;
         } catch (const std::exception& exception) {
             return setError(error, exception.what());
@@ -774,12 +1001,8 @@ namespace Levi {
 
     bool SceneSerializer::saveBinary(flecs::world& world, const std::filesystem::path& path, std::string* error) {
         try {
-            if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
             const auto data = toBinary(world);
-            std::ofstream file(path, std::ios::binary);
-            if (!file) return setError(error, "cannot open binary scene for writing: " + path.string());
-            file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-            return file.good() || setError(error, "failed writing binary scene: " + path.string());
+            return writeFileAtomically(path, reinterpret_cast<const char*>(data.data()), data.size(), error);
         } catch (const std::exception& exception) {
             return setError(error, exception.what());
         }
@@ -790,6 +1013,13 @@ namespace Levi {
         if (!file) return setError(error, "cannot open binary scene: " + path.string());
         std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         return fromBinary(world, data, error);
+    }
+
+    void SceneSerializer::clearScene(flecs::world& world) {
+        const bool deferred = world.is_deferred();
+        if (deferred) world.defer_suspend();
+        clearSceneEntities(world);
+        if (deferred) world.defer_resume();
     }
 
 } // namespace Levi

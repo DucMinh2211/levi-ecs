@@ -20,6 +20,8 @@ namespace Levi {
                                std::string* error = nullptr);
         static bool saveBinary(flecs::world& world, const std::filesystem::path& path, std::string* error = nullptr);
         static bool loadBinary(flecs::world& world, const std::filesystem::path& path, std::string* error = nullptr);
+
+        static void clearScene(flecs::world& world);
     };
 
 } // namespace Levi

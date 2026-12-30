@@ -25,15 +25,15 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [x] Cover spaces, quotes, shell metacharacters, Unicode, and non-existent paths in platform tests.
 
 ## 🟠 High-Priority Architecture and Correctness
-- [ ] **Remove Hard-Coded Component Snapshots:** Make entity deletion and scene persistence extensible without updating a list of `std::optional<T>` fields for every new component.
+- [x] **Remove Hard-Coded Component Snapshots:** Make entity deletion and scene persistence extensible without updating a list of `std::optional<T>` fields for every new component.
     - [x] Replace `DeleteEntityCommand`'s built-in component enumeration with a generic snapshot mechanism or editor tombstone/soft-delete lifecycle.
-    - [ ] Introduce one component metadata/codec registry (or Flecs reflection where appropriate) shared by serialization, editor rendering, and Lua query resolution.
-    - [ ] Represent Lua-defined components generically as `(ScriptComponent, schema)` data and restore schemas by stable name/GUID instead of transient Flecs entity IDs.
+    - [x] Introduce one component metadata/codec registry (or Flecs reflection where appropriate) shared by serialization, editor rendering, and Lua query resolution.
+    - [x] Represent Lua-defined components generically as `(ScriptComponent, schema)` data and restore schemas by stable name/GUID instead of transient Flecs entity IDs.
     - [x] Preserve supported tags, pairs, and relationships instead of only component data plus `ChildOf`.
-    - [ ] Replace name-based scene-entity heuristics with explicit scene ownership; names such as `World`, `$foo`, or a Lua schema name must not disappear from hierarchy/save data.
-    - [ ] Replace raw native-layout binary writes with a defined byte order and field-wise schema; add size/count limits, complete-input checks, format migration, and unknown-component handling.
-    - [ ] Save through a temporary file plus atomic replace/backup so a failed write cannot truncate the active scene.
-    - [ ] Add tests proving newly registered native/Lua components, relationships, unusual names, malformed files, and cross-build binary files round-trip safely.
+    - [x] Replace name-based scene-entity heuristics with explicit scene ownership; names such as `World`, `$foo`, or a Lua schema name must not disappear from hierarchy/save data.
+    - [x] Replace raw native-layout binary writes with a defined byte order and field-wise schema; add size/count limits, complete-input checks, format migration, and unknown-component handling.
+    - [x] Save through a temporary file plus atomic replace/backup so a failed write cannot truncate the active scene.
+    - [x] Add tests proving newly registered native/Lua components, relationships, unusual names, malformed files, and cross-build binary files round-trip safely.
 - [x] **Harden and Decouple the Inspector:** Fix correctness issues in component editing, then remove the one-render-block-per-native-component architecture.
     - [x] Make `Active Camera` use the exclusive camera activation API and preserve the complete previous active-camera state for undo/redo.
     - [x] Initialize missing Lua fields from their declared `ScriptFieldType` and schema default value instead of implicitly inserting `float{0}`.
@@ -43,36 +43,36 @@ Progress tracking for the Levi-ECS project, categorized by implementation status
     - [x] Avoid no-op edit commands and clean stale interactive edit state when the selected entity or component changes.
     - [x] Introduce a `ComponentEditorRegistry` for native component rendering, add/remove actions, dependencies, and undo setters.
     - [x] Add automated Inspector interaction tests for native fields, Lua field types/IDs, camera exclusivity, and asset drag/drop undo.
-- [ ] **Make Project Switching a Single Transaction:** The Project Explorer, `EngineCore`, Lua VM, scene, physics, asset base path/cache, editor history, and layout can currently point at different projects.
-    - [ ] Route every project-root edit, folder picker, and menu action through one validated `openProject` operation.
-    - [ ] Stage and validate the new project before committing; retain the old project if Lua initialization or project loading fails.
-    - [ ] Explicitly unload the old scene, script schema metadata, physics runtime, cached assets, selection, and undo history on a successful switch.
-    - [ ] Add two-project switching tests that verify no entities, textures, systems, schemas, scene paths, or callbacks leak across project contexts.
-- [ ] **Make Lua Hot Reload Transactional and Ownership-aware:** Reload currently destroys old runtime state before proving the new script compiles, misses added/deleted files, and leaves systems that were removed or renamed by a script.
-    - [ ] Compile/execute into a staging environment and swap callbacks/systems only after success; keep the last good script active after syntax/runtime load errors.
-    - [ ] Rescan or watch for added, removed, and renamed Lua files, invoking shutdown and cleanup for deleted scripts.
-    - [ ] Track Lua systems by owning script so reload/unload removes stale registrations without name collisions across scripts.
-    - [ ] Define schema evolution/default-value migration for existing `ScriptComponent` instances after a component definition changes.
-    - [ ] Quarantine or rate-limit repeatedly failing callbacks instead of logging the same error every frame.
-    - [ ] Add tests for failed reload, new/deleted files, renamed systems, duplicate system names, and schema migration.
-- [ ] **Scope Runtime Registries to an Engine/World:** `SystemManager` and `ScriptComponentRegistry` are process-global singletons even though their callbacks, schemas, and Flecs IDs belong to one Lua VM/world.
-    - [ ] Store registries in the owning `EngineCore`/`LuaScriptManager` or as world context/singletons with explicit lifetime.
-    - [ ] Remove mutable global access and make multi-world/re-init behavior deterministic and independently testable.
-- [ ] **Validate and Normalize the Lua ECS Boundary:** Several setters accept dead/stale entity IDs, schema names and fields are not validated, numeric Lua defaults can be classified as floats before integers, and sprite paths become machine-specific absolute paths.
-    - [ ] Validate entity liveness/generation before every mutation and return structured failure information consistently.
-    - [ ] Namespace schema entities and reject collisions with native components, modules, systems, or scene entity names.
-    - [ ] Validate fields against schema and enforce declared types, including correct Lua integer detection and stored default values.
-    - [ ] Keep asset references project-relative and normalized across Lua, Inspector, serializer, and `AssetManager`.
-    - [ ] Validate Lua system query component names instead of silently creating a pair target for typos.
+- [x] **Make Project Switching a Single Transaction:** The Project Explorer, `EngineCore`, Lua VM, scene, physics, asset base path/cache, editor history, and layout can currently point at different projects.
+    - [x] Route every project-root edit, folder picker, and menu action through one validated `openProject` operation.
+    - [x] Stage and validate the new project before committing; retain the old project if Lua initialization or project loading fails.
+    - [x] Explicitly unload the old scene, script schema metadata, physics runtime, cached assets, selection, and undo history on a successful switch.
+    - [x] Add two-project switching tests that verify no entities, textures, systems, schemas, scene paths, or callbacks leak across project contexts.
+- [x] **Make Lua Hot Reload Transactional and Ownership-aware:** Reload currently destroys old runtime state before proving the new script compiles, misses added/deleted files, and leaves systems that were removed or renamed by a script.
+    - [x] Compile/execute into a staging environment and swap callbacks/systems only after success; keep the last good script active after syntax/runtime load errors.
+    - [x] Rescan or watch for added, removed, and renamed Lua files, invoking shutdown and cleanup for deleted scripts.
+    - [x] Track Lua systems by owning script so reload/unload removes stale registrations without name collisions across scripts.
+    - [x] Define schema evolution/default-value migration for existing `ScriptComponent` instances after a component definition changes.
+    - [x] Quarantine or rate-limit repeatedly failing callbacks instead of logging the same error every frame.
+    - [x] Add tests for failed reload, new/deleted files, renamed systems, duplicate system names, and schema migration.
+- [x] **Scope Runtime Registries to an Engine/World:** `SystemManager` and `ScriptComponentRegistry` are process-global singletons even though their callbacks, schemas, and Flecs IDs belong to one Lua VM/world.
+    - [x] Store registries in the owning `EngineCore`/`LuaScriptManager` or as world context/singletons with explicit lifetime.
+    - [x] Remove mutable global access and make multi-world/re-init behavior deterministic and independently testable.
+- [x] **Validate and Normalize the Lua ECS Boundary:** Several setters accept dead/stale entity IDs, schema names and fields are not validated, numeric Lua defaults can be classified as floats before integers, and sprite paths become machine-specific absolute paths.
+    - [x] Validate entity liveness/generation before every mutation and return structured failure information consistently.
+    - [x] Namespace schema entities and reject collisions with native components, modules, systems, or scene entity names.
+    - [x] Validate fields against schema and enforce declared types, including correct Lua integer detection and stored default values.
+    - [x] Keep asset references project-relative and normalized across Lua, Inspector, serializer, and `AssetManager`.
+    - [x] Validate Lua system query component names instead of silently creating a pair target for typos.
 - [x] **Preserve Entity Identity Across Create Undo/Redo:** Redo of `Create Entity/Child` allocates a new Flecs ID, while later edit commands still capture the original handle and silently no-op.
     - [x] Restore the same generation-safe identity or introduce stable editor entity GUIDs used by every command.
     - [x] Test create → edit/add component → undo to before creation → redo the entire chain for roots and children.
 - [x] **Fix Scene Hierarchy Selection Semantics:** The background `IsMouseDown && IsWindowHovered` path can clear selection in the same frame that an entity node is clicked.
     - [x] Clear selection only when the click did not target an item, popup, drag source, or tree control.
     - [x] Add interaction tests for select, expand, context menu, create child, delete, and empty-background deselect.
-- [ ] **Separate Runtime Engine from the ImGui Editor Host:** `LeviEngine` directly initializes and renders ImGui and exposes a UI callback, preventing the planned standalone player from using a lightweight runtime core.
-    - [ ] Split platform/window/render loop services from editor docking/UI orchestration and keep ImGui out of the runtime engine target.
-    - [ ] Define explicit edit, simulation, render, and scene-transition phases instead of embedding editor work inside `EngineCore::run`.
+- [x] **Separate Runtime Engine from the ImGui Editor Host:** `LeviEngine` directly initializes and renders ImGui and exposes a UI callback, preventing the planned standalone player from using a lightweight runtime core.
+    - [x] Split platform/window/render loop services from editor docking/UI orchestration and keep ImGui out of the runtime engine target.
+    - [x] Define explicit edit, simulation, render, and scene-transition phases instead of embedding editor work inside `EngineCore::run`.
 
 ## 🟡 Medium-Priority Robustness and Performance
 - [ ] **Make Frame Timing and Simulation Order Explicit:** Lua `onUpdate` receives `world_.delta_time()` before the current `world.progress()` call, and physics/contact events are observed one frame later by construction.

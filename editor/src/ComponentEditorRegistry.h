@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Levi/AssetManager.h"
 #include "UndoRedoManager.h"
 
 #include <flecs.h>
@@ -16,10 +17,6 @@
 #include <vector>
 
 namespace Levi {
-
-    // Normalizes an asset path so paths inside projectPath become clean generic
-    // project-relative paths, while paths outside projectPath are preserved.
-    std::string normalizeProjectAssetPath(const std::string& rawPath, const std::string& projectPath);
 
     // Executes a mutation immediately on a live entity, temporarily suspending
     // deferred mode if the world is inside a UI defer block.

@@ -1,5 +1,7 @@
 #include "CreateEntityCommand.h"
 
+#include "Levi/ComponentRegistry.h"
+
 namespace Levi {
 
     CreateEntityCommand::CreateEntityCommand(flecs::world world, flecs::entity parent)
@@ -43,7 +45,7 @@ namespace Levi {
 
         flecs::entity entity;
         if (!initialized_) {
-            entity = world_.entity();
+            entity = markSceneEntity(world_.entity());
             entityId_ = entity.id();
             initialName_ = chooseUniqueDefaultName(parentId_);
             initialized_ = true;
@@ -52,7 +54,7 @@ namespace Levi {
             // add-component commands on the redo stack still resolve to a live entity.
             world_.make_alive(flecs::strip_generation(entityId_));
             ecs_set_version(world_, entityId_);
-            entity = world_.entity(entityId_);
+            entity = markSceneEntity(world_.entity(entityId_));
         }
 
         flecs::entity_t activeParentId = 0;

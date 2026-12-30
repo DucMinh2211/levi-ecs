@@ -1,6 +1,7 @@
 #include "SceneHierarchy.h"
 #include "CreateEntityCommand.h"
 #include "DeleteEntityCommand.h"
+#include "Levi/ComponentRegistry.h"
 #include "Levi/ScriptComponent.h"
 #include "flecs/addons/cpp/c_types.hpp"
 #include <imgui.h>
@@ -11,29 +12,17 @@ namespace Levi {
 
     namespace {
         bool isVisibleSceneEntity(flecs::entity entity) {
-            if (!entity || !entity.is_alive()) return false;
-            if (flecs::strip_generation(entity.id()) < EcsFirstUserEntityId) return false;
-            const std::string path = entity.path().c_str();
-            if (path.rfind("::flecs", 0) == 0) return false;
-
-            const std::string name = entity.name().c_str();
-            if (name.empty() && !entity.parent()) return false;
-            if (!name.empty() && name[0] == '$') return false;
-            if (entity.has(flecs::Module) || entity.has<flecs::Component>() || entity.has(flecs::System)) return false;
-            if (name == "World" || name == "Query" || name == "Observer") return false;
-
-            // Script schemas use Flecs entities as pair targets. They are ECS
-            // metadata, not scene objects, so keep them out of the hierarchy.
-            return !entity.has<ScriptComponentSchemaTag>() &&
-                   (name.empty() || ScriptComponentRegistry::getInstance().getSchema(name) == nullptr);
+            return isSceneEntity(entity);
         }
     } // namespace
 
     void SceneHierarchy::render(flecs::world& world, UndoRedoManager& history) {
         history_ = &history;
-        // Pre-register the schema tag component before iterating queries so lazy
+        // Pre-register scene metadata components before iterating queries so lazy
         // Flecs component registration never mutates a locked table during each().
+        (void)world.component<SceneEntityTag>();
         (void)world.component<ScriptComponentSchemaTag>();
+        (void)getComponentRegistry(world);
         ImGui::Begin("Scene Hierarchy");
 
         if (selectedEntity_ && !selectedEntity_.is_alive()) selectedEntity_ = flecs::entity::null();

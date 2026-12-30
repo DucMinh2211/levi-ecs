@@ -22,8 +22,8 @@ int main() {
                 return 1;
             }
 
-            const auto* healthSchema = Levi::ScriptComponentRegistry::getInstance().getSchema("Health");
-            const auto* spinSchema = Levi::ScriptComponentRegistry::getInstance().getSchema("SpinData");
+            const auto* healthSchema = Levi::getScriptComponentRegistry(world).getSchema("Health");
+            const auto* spinSchema = Levi::getScriptComponentRegistry(world).getSchema("SpinData");
             if (!healthSchema || !spinSchema) {
                 std::cerr << "Expected Lua component schemas were not registered\n";
                 return 22;
@@ -210,11 +210,11 @@ int main() {
                 std::cerr << "Lua manager remained initialized after shutdown\n";
                 return 2;
             }
-            if (!Levi::SystemManager::getInstance().getSystems().empty()) {
+            if (!scripts.getSystemManager().getSystems().empty()) {
                 std::cerr << "Lua callbacks survived VM shutdown\n";
                 return 3;
             }
-            if (!Levi::ScriptComponentRegistry::getInstance().getSchemas().empty()) {
+            if (!Levi::getScriptComponentRegistry(world).getSchemas().empty()) {
                 std::cerr << "Script schemas survived project shutdown\n";
                 return 4;
             }

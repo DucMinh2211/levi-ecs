@@ -8,31 +8,22 @@
 #include <functional>
 #include <string>
 
-// Forward declarations to avoid including SDL3 in headers (reduces build time)
+// Forward declarations to avoid including SDL3 in public headers.
 struct SDL_Window;
 struct SDL_Renderer;
 struct SDL_Texture;
-struct ImGuiContext;
+union SDL_Event;
 
 namespace Levi {
     enum class PlayState { Edit, Playing, Paused };
 
-    enum class EngineInitStage {
-        None,
-        Sdl,
-        Window,
-        Renderer,
-        ViewportTexture,
-        ImGuiContext,
-        ImGuiPlatformBackend,
-        ImGuiRendererBackend
-    };
+    enum class EngineInitStage { None, Sdl, Window, Renderer, ViewportTexture };
 
     struct EngineConfig {
         std::string WindowTitle = "Levi Engine";
         int WindowWidth = 1280;
         int WindowHeight = 720;
-        // Test hook used to verify rollback after each successful stage.
+        // Test hook used to verify rollback after each successful runtime stage.
         EngineInitStage FailAfterStage = EngineInitStage::None;
     };
 
@@ -42,17 +33,26 @@ namespace Levi {
         ~EngineCore();
 
         bool init(const EngineConfig& config);
-        // callback function for ImGui
-        void run(std::function<void()> uiCallback = nullptr);
         void shutdown();
 
-        // ImGUI Helpers
-        void beginFrame();
-        void endFrame();
+        // Explicit runtime frame phases (usable by both standalone players and EditorHost):
+        // 1. Poll platform events and update Input state. Returns false when quit is requested.
+        bool pollEvents(const std::function<void(const SDL_Event&)>& eventObserver = nullptr);
+        // 2. Edit/Simulation + Scene-Transition phase (hot reload, Lua onUpdate/systems, queued scene loads).
+        void updateSimulation();
+        // 3. Render phase: renders the active ECS world into viewportTexture_ and restores main target.
+        void renderViewport();
+        // Convenience standalone runtime loop without any editor/ImGui dependency.
+        void runStandalone();
+
+        void requestQuit() { isRunning_ = false; }
+        bool isRunning() const { return isRunning_; }
 
         // Project management
+        bool openProject(const std::filesystem::path& projectPath, std::string* error = nullptr);
         bool loadProject(const std::string& projectPath);
         void unloadProject();
+        const std::filesystem::path& getProjectPath() const { return projectPath_; }
         bool loadScene(const std::filesystem::path& scenePath, std::string* error = nullptr);
         void setCurrentScenePath(const std::filesystem::path& scenePath);
         const std::filesystem::path& getCurrentScenePath() const { return currentScenePath_; }
@@ -65,6 +65,8 @@ namespace Levi {
 
         // Getters
         flecs::world& getWorld() { return world_; }
+        SDL_Window* getWindow() { return window_; }
+        SDL_Window* getWindow() const { return window_; }
         SDL_Renderer* getRenderer() { return renderer_; }
         SDL_Renderer* getRenderer() const { return renderer_; }
         SDL_Texture* getViewportTexture() { return viewportTexture_; }
@@ -72,8 +74,9 @@ namespace Levi {
         AssetManager& getAssetManager() { return assetManager_; }
         const AssetManager& getAssetManager() const { return assetManager_; }
         LuaScriptManager& getLuaScriptManager() { return luaScriptManager_; }
-        bool isFirstFrame() const { return firstFrame_; }
-        void clearFirstFrame() { firstFrame_ = false; }
+        SystemManager& getSystemManager() { return luaScriptManager_.getSystemManager(); }
+        const SystemManager& getSystemManager() const { return luaScriptManager_.getSystemManager(); }
+        ScriptComponentRegistry& getScriptComponentRegistry() { return Levi::getScriptComponentRegistry(world_); }
 
     private:
         void setupSystems();      // Initializes ECS Systems
@@ -83,7 +86,6 @@ namespace Levi {
         bool completeInitStage(EngineInitStage stage, const EngineConfig& config);
 
         bool isRunning_;
-        bool firstFrame_ = true;
         PlayState playState_ = PlayState::Edit;
         std::string editSceneSnapshot_;
         std::filesystem::path projectPath_;
@@ -91,15 +93,11 @@ namespace Levi {
         std::filesystem::path editScenePathSnapshot_;
         SDL_Window* window_;
         SDL_Renderer* renderer_;
-        SDL_Texture* viewportTexture_; // "Virtual screen" for Render to Texture
-        ImGuiContext* imguiContext_ = nullptr;
-        ImGuiContext* previousImGuiContext_ = nullptr;
+        SDL_Texture* viewportTexture_; // Off-screen render target for the game viewport
         bool sdlInitialized_ = false;
-        bool imguiPlatformBackendInitialized_ = false;
-        bool imguiRendererBackendInitialized_ = false;
 
         // Members are destroyed in reverse order of declaration.
-        // We want world_ to be destroyed LAST.
+        // world_ must be destroyed LAST so Lua callbacks and assets release first.
         flecs::world world_;
         AssetManager assetManager_;
         LuaScriptManager luaScriptManager_;

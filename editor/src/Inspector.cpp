@@ -105,21 +105,24 @@ namespace Levi {
         ImGui::PopID();
 
         // --- Dynamic Lua Script Components ---
-        auto& scriptRegistry = ScriptComponentRegistry::getInstance();
+        flecs::world entityWorld = entity.world();
+        const auto* scriptRegistry = tryGetScriptComponentRegistry(entityWorld);
         std::vector<std::string> schemaNames;
-        schemaNames.reserve(scriptRegistry.getSchemas().size());
-        for (const auto& [schemaName, _] : scriptRegistry.getSchemas()) {
-            schemaNames.push_back(schemaName);
+        if (scriptRegistry) {
+            schemaNames.reserve(scriptRegistry->getSchemas().size());
+            for (const auto& [schemaName, _] : scriptRegistry->getSchemas()) {
+                schemaNames.push_back(schemaName);
+            }
+            std::sort(schemaNames.begin(), schemaNames.end());
         }
-        std::sort(schemaNames.begin(), schemaNames.end());
 
         ImGui::PushID("LuaComponents");
         for (const auto& schemaName : schemaNames) {
-            const auto* schemaPtr = scriptRegistry.getSchema(schemaName);
+            const auto* schemaPtr = scriptRegistry->getSchema(schemaName);
             if (!schemaPtr) continue;
             const auto& schema = *schemaPtr;
-            auto schemaEntity = entity.world().entity(schemaName.c_str());
-            if (!entity.has<ScriptComponent>(schemaEntity)) continue;
+            auto schemaEntity = findScriptSchemaEntity(entityWorld, schemaName);
+            if (!schemaEntity || !entity.has<ScriptComponent>(schemaEntity)) continue;
 
             ImGui::PushID(schemaName.c_str());
             const bool open = ImGui::CollapsingHeader(schemaName.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
@@ -136,12 +139,15 @@ namespace Levi {
                     "Remove " + schemaName,
                     [entity, schemaName, snapshot]() {
                         applyImmediateEntityEdit(entity, [&](flecs::entity target) {
-                            target.set<ScriptComponent>(target.world().entity(schemaName.c_str()), snapshot);
+                            flecs::world targetWorld = target.world();
+                            target.set<ScriptComponent>(ensureScriptSchemaEntity(targetWorld, schemaName), snapshot);
                         });
                     },
                     [entity, schemaName]() {
                         applyImmediateEntityEdit(entity, [&](flecs::entity target) {
-                            target.remove<ScriptComponent>(target.world().entity(schemaName.c_str()));
+                            if (auto schemaTarget = findScriptSchemaEntity(target.world(), schemaName)) {
+                                target.remove<ScriptComponent>(schemaTarget);
+                            }
                         });
                     }));
                 ImGui::PopID();
@@ -153,7 +159,8 @@ namespace Levi {
                 initializeMissingScriptFields(*comp, schema);
 
                 const auto setScriptComp = [schemaName](flecs::entity target, const ScriptComponent& value) {
-                    target.set<ScriptComponent>(target.world().entity(schemaName.c_str()), value);
+                    flecs::world targetWorld = target.world();
+                    target.set<ScriptComponent>(ensureScriptSchemaEntity(targetWorld, schemaName), value);
                 };
 
                 for (const auto& field : schema.fields) {
@@ -246,26 +253,30 @@ namespace Levi {
             }
             ImGui::PopID();
 
-            if (!schemaNames.empty()) {
+            if (scriptRegistry && !schemaNames.empty()) {
                 ImGui::Separator();
                 ImGui::TextDisabled("Lua Components");
                 ImGui::PushID("AddLua");
                 for (const auto& name : schemaNames) {
-                    const auto* schemaPtr = scriptRegistry.getSchema(name);
+                    const auto* schemaPtr = scriptRegistry->getSchema(name);
                     if (!schemaPtr) continue;
-                    auto schemaEntity = entity.world().entity(name.c_str());
-                    if (!entity.has<ScriptComponent>(schemaEntity) && ImGui::MenuItem(name.c_str())) {
+                    auto schemaEntity = findScriptSchemaEntity(entityWorld, name);
+                    if ((!schemaEntity || !entity.has<ScriptComponent>(schemaEntity)) &&
+                        ImGui::MenuItem(name.c_str())) {
                         const ScriptComponent initial = makeDefaultScriptComponent(*schemaPtr);
                         history.execute(std::make_unique<LambdaCommand>(
                             "Add " + name,
                             [entity, name]() {
                                 applyImmediateEntityEdit(entity, [&](flecs::entity target) {
-                                    target.remove<ScriptComponent>(target.world().entity(name.c_str()));
+                                    if (auto schemaTarget = findScriptSchemaEntity(target.world(), name)) {
+                                        target.remove<ScriptComponent>(schemaTarget);
+                                    }
                                 });
                             },
                             [entity, name, initial]() {
                                 applyImmediateEntityEdit(entity, [&](flecs::entity target) {
-                                    target.set<ScriptComponent>(target.world().entity(name.c_str()), initial);
+                                    flecs::world targetWorld = target.world();
+                                    target.set<ScriptComponent>(ensureScriptSchemaEntity(targetWorld, name), initial);
                                 });
                             }));
                     }

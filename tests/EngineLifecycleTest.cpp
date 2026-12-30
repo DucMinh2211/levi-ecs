@@ -1,6 +1,5 @@
 #include "Levi/Engine.h"
 
-#include "imgui.h"
 #include <SDL3/SDL.h>
 
 #include <array>
@@ -19,9 +18,9 @@ namespace {
     };
 
     bool isClean(const Levi::EngineCore& engine) {
-        return engine.getRenderer() == nullptr && engine.getViewportTexture() == nullptr &&
-               engine.getAssetManager().getRenderer() == nullptr && engine.getAssetManager().textureCount() == 0 &&
-               ImGui::GetCurrentContext() == nullptr && SDL_WasInit(0) == 0;
+        return engine.getWindow() == nullptr && engine.getRenderer() == nullptr &&
+               engine.getViewportTexture() == nullptr && engine.getAssetManager().getRenderer() == nullptr &&
+               engine.getAssetManager().textureCount() == 0 && SDL_WasInit(0) == 0;
     }
 } // namespace
 
@@ -34,9 +33,6 @@ int main() {
         Levi::EngineInitStage::Window,
         Levi::EngineInitStage::Renderer,
         Levi::EngineInitStage::ViewportTexture,
-        Levi::EngineInitStage::ImGuiContext,
-        Levi::EngineInitStage::ImGuiPlatformBackend,
-        Levi::EngineInitStage::ImGuiRendererBackend,
     };
 
     for (const auto stage : failureStages) {
@@ -52,8 +48,12 @@ int main() {
 
     Levi::EngineCore engine;
     if (!engine.init({})) return 4;
-    if (!engine.getRenderer() || !engine.getViewportTexture()) return 5;
+    if (!engine.getWindow() || !engine.getRenderer() || !engine.getViewportTexture()) return 5;
     if (engine.getAssetManager().getRenderer() != engine.getRenderer()) return 6;
+
+    // Verify explicit standalone runtime frame phases run cleanly without ImGui.
+    engine.updateSimulation();
+    engine.renderViewport();
 
     const auto uniqueSuffix = std::chrono::steady_clock::now().time_since_epoch().count();
     TemporaryFile textureFile{std::filesystem::temp_directory_path() /

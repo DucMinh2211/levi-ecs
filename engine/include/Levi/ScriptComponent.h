@@ -1,4 +1,5 @@
 #pragma once
+#include <flecs.h>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -22,11 +23,17 @@ namespace Levi {
         std::vector<ScriptField> fields;
     };
 
-    // This is the component that actually sits on the Flecs/EnTT entity
+    // This is the component that actually sits on the Flecs entity.
     struct ScriptComponent {
         std::string schemaName;
         std::unordered_map<std::string, ScriptValue> values;
     };
+
+    // Marks Flecs entities that only serve as pair targets or namespace scopes
+    // for dynamic Lua component schemas. These are metadata, not scene entities.
+    struct ScriptComponentSchemaTag {};
+
+    inline constexpr const char* kScriptSchemaScopeName = "LeviScriptSchemas";
 
     inline bool scriptValueMatchesType(const ScriptValue& value, ScriptFieldType type) {
         switch (type) {
@@ -100,18 +107,49 @@ namespace Levi {
         return component;
     }
 
-    // Marks Flecs entities that only serve as pair targets for dynamic Lua
-    // component schemas. These are editor metadata, not scene entities.
-    struct ScriptComponentSchemaTag {};
+    // Migrates all existing ScriptComponent instances of `schema.name` in `world`:
+    // keeps values whose field name and variant type still match, initializes newly
+    // added or type-changed fields from schema defaults, and drops removed fields.
+    inline void migrateScriptComponents(flecs::world& world, const ScriptComponentSchema& schema) {
+        const flecs::entity_t scopeId = ecs_lookup_child(world, 0, kScriptSchemaScopeName);
+        if (scopeId == 0 || !ecs_is_alive(world, scopeId)) return;
+        const flecs::entity_t schemaId = ecs_lookup_child(world, scopeId, schema.name.c_str());
+        if (schemaId == 0 || !ecs_is_alive(world, schemaId)) return;
+
+        auto schemaEntity = world.entity(schemaId);
+        std::vector<flecs::entity_t> targets;
+        auto q = world.query_builder().with<ScriptComponent>(schemaEntity).build();
+        q.each([&targets](flecs::entity entity) { targets.push_back(entity.id()); });
+
+        for (const auto entityId : targets) {
+            auto entity = world.entity(entityId);
+            if (!entity.is_alive()) continue;
+            auto* comp = entity.get_mut<ScriptComponent>(schemaEntity);
+            if (!comp) continue;
+
+            std::unordered_map<std::string, ScriptValue> migrated;
+            migrated.reserve(schema.fields.size());
+            for (const auto& field : schema.fields) {
+                if (field.type == ScriptFieldType::Unknown) continue;
+                auto it = comp->values.find(field.name);
+                if (it != comp->values.end() && scriptValueMatchesType(it->second, field.type)) {
+                    migrated.emplace(field.name, std::move(it->second));
+                } else {
+                    migrated.emplace(field.name, defaultScriptFieldValue(field));
+                }
+            }
+            comp->schemaName = schema.name;
+            comp->values = std::move(migrated);
+        }
+    }
 
     class ScriptComponentRegistry {
     public:
-        static ScriptComponentRegistry& getInstance() {
-            static ScriptComponentRegistry instance;
-            return instance;
-        }
+        ScriptComponentRegistry() = default;
 
         void registerSchema(const ScriptComponentSchema& schema) { schemas_[schema.name] = schema; }
+
+        void unregisterSchema(const std::string& name) { schemas_.erase(name); }
 
         const ScriptComponentSchema* getSchema(const std::string& name) const {
             auto it = schemas_.find(name);
@@ -124,8 +162,65 @@ namespace Levi {
         void clear() { schemas_.clear(); }
 
     private:
-        ScriptComponentRegistry() = default;
         std::unordered_map<std::string, ScriptComponentSchema> schemas_;
     };
+
+    // World-scoped registry accessors (stored as a Flecs world singleton so
+    // multiple worlds or engine instances never share mutable global state).
+    inline ScriptComponentRegistry& getScriptComponentRegistry(flecs::world& world) {
+        return world.ensure<ScriptComponentRegistry>();
+    }
+
+    inline const ScriptComponentRegistry* tryGetScriptComponentRegistry(const flecs::world& world) {
+        const ecs_entity_t compId = ecs_lookup_path_w_sep(world, 0, "Levi::ScriptComponentRegistry", "::", "::", false);
+        if (compId == 0) return nullptr;
+        return static_cast<const ScriptComponentRegistry*>(ecs_get_id(world, compId, compId));
+    }
+
+    inline flecs::entity ensureScriptSchemaScope(flecs::world& world) {
+        auto scope = world.entity(kScriptSchemaScopeName);
+        if (!scope.has<ScriptComponentSchemaTag>()) {
+            scope.add<ScriptComponentSchemaTag>();
+        }
+        return scope;
+    }
+
+    inline flecs::entity findScriptSchemaEntity(const flecs::world& world, const std::string& schemaName) {
+        if (schemaName.empty()) return flecs::entity::null();
+        const flecs::entity_t scopeId = ecs_lookup_child(world, 0, kScriptSchemaScopeName);
+        if (scopeId != 0 && ecs_is_alive(world, scopeId)) {
+            const flecs::entity_t childId = ecs_lookup_child(world, scopeId, schemaName.c_str());
+            if (childId != 0 && ecs_is_alive(world, childId)) {
+                return flecs::entity(const_cast<ecs_world_t*>(world.c_ptr()), childId);
+            }
+        }
+        return flecs::entity::null();
+    }
+
+    inline flecs::entity ensureScriptSchemaEntity(flecs::world& world, const std::string& schemaName) {
+        if (schemaName.empty()) return flecs::entity::null();
+        if (auto existing = findScriptSchemaEntity(world, schemaName)) {
+            if (!existing.has<ScriptComponentSchemaTag>()) existing.add<ScriptComponentSchemaTag>();
+            return existing;
+        }
+        auto scope = ensureScriptSchemaScope(world);
+        auto entity = world.entity().child_of(scope);
+        entity.set_name(schemaName.c_str());
+        entity.add<ScriptComponentSchemaTag>();
+        return entity;
+    }
+
+    inline void clearScriptSchemaEntities(flecs::world& world) {
+        const flecs::entity_t scopeId = ecs_lookup_child(world, 0, kScriptSchemaScopeName);
+        if (scopeId == 0 || !ecs_is_alive(world, scopeId)) return;
+
+        auto scope = world.entity(scopeId);
+        std::vector<flecs::entity_t> children;
+        scope.children([&children](flecs::entity child) { children.push_back(child.id()); });
+        for (const auto id : children) {
+            auto child = world.entity(id);
+            if (child.is_alive()) child.destruct();
+        }
+    }
 
 } // namespace Levi

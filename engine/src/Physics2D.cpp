@@ -308,6 +308,7 @@ namespace Levi {
     }
 
     void Physics2D::reset(flecs::world& world) {
+        world.component<PhysicsRuntimeHolder>();
         auto* holder = world.get_mut<PhysicsRuntimeHolder>();
         if (!holder) {
             initialize(world);

@@ -12,6 +12,7 @@ namespace Levi {
     class ProjectExplorer {
     public:
         using FileOpenHandler = std::function<bool(const std::filesystem::path&)>;
+        using ProjectSwitchHandler = std::function<bool(const std::filesystem::path&)>;
 
         ProjectExplorer();
         ~ProjectExplorer();
@@ -22,7 +23,8 @@ namespace Levi {
         std::string getCompletePath(const std::string& relativePath) const;
 
         // Main function to render the ImGui window
-        void render(AssetManager& assets, const FileOpenHandler& onOpenFile = {});
+        void render(AssetManager& assets, const FileOpenHandler& onOpenFile = {},
+                    const ProjectSwitchHandler& onSwitchProject = {});
 
     private:
         // Recursive function to draw the directory tree
@@ -32,6 +34,8 @@ namespace Levi {
         void openInSystem(const std::filesystem::path& path);
 
         std::string projectPath_;
+        std::string projectPathInput_;
+        bool pathEditActive_ = false;
         std::filesystem::path selectedPath_;
     };
 

@@ -6,66 +6,11 @@
 #include <imgui_stdlib.h>
 
 #include <algorithm>
-#include <cctype>
-#include <filesystem>
 #include <optional>
-#include <system_error>
 
 namespace Levi {
 
     namespace {
-
-        bool pathComponentEquals(const std::string& first, const std::string& second) {
-#ifdef _WIN32
-            if (first.size() != second.size()) return false;
-            for (std::size_t i = 0; i < first.size(); ++i) {
-                const auto a = static_cast<unsigned char>(first[i]);
-                const auto b = static_cast<unsigned char>(second[i]);
-                if (std::tolower(a) != std::tolower(b)) return false;
-            }
-            return true;
-#else
-            return first == second;
-#endif
-        }
-
-        std::filesystem::path normalizeFilesystemPath(const std::filesystem::path& input) {
-            std::error_code ec;
-            auto canonical = std::filesystem::weakly_canonical(input, ec);
-            if (!ec && !canonical.empty()) return canonical;
-
-            auto abs = std::filesystem::absolute(input, ec);
-            if (!ec && !abs.empty()) return abs.lexically_normal();
-            return input.lexically_normal();
-        }
-
-        std::vector<std::string> splitNormalizedComponents(const std::filesystem::path& path) {
-            std::vector<std::string> parts;
-            for (const auto& part : path) {
-                const std::string token = part.string();
-                if (token.empty() || token == ".") continue;
-                parts.push_back(token);
-            }
-            return parts;
-        }
-
-        std::optional<std::string> relativeIfInsideProject(const std::filesystem::path& candidate,
-                                                           const std::vector<std::string>& projectParts) {
-            if (projectParts.empty()) return std::nullopt;
-            const auto candidateParts = splitNormalizedComponents(candidate);
-            if (candidateParts.size() <= projectParts.size()) return std::nullopt;
-
-            for (std::size_t i = 0; i < projectParts.size(); ++i) {
-                if (!pathComponentEquals(candidateParts[i], projectParts[i])) return std::nullopt;
-            }
-
-            std::string relative;
-            for (std::size_t i = projectParts.size(); i < candidateParts.size(); ++i) {
-                if (!relative.empty()) relative.push_back('/');
-                relative += candidateParts[i];
-            }
-            return relative;
-        }
 
         bool vectorEquals(const Vector2& a, const Vector2& b) {
             return a.x == b.x && a.y == b.y;
@@ -151,29 +96,6 @@ namespace Levi {
         }
 
     } // namespace
-
-    std::string normalizeProjectAssetPath(const std::string& rawPath, const std::string& projectPath) {
-        if (rawPath.empty()) return {};
-        if (projectPath.empty()) return rawPath;
-
-        const std::filesystem::path inputPath(rawPath);
-        const std::filesystem::path normalizedProject = normalizeFilesystemPath(std::filesystem::path(projectPath));
-        const auto projectParts = splitNormalizedComponents(normalizedProject);
-
-        if (inputPath.is_absolute()) {
-            const auto normalizedInput = normalizeFilesystemPath(inputPath);
-            if (auto rel = relativeIfInsideProject(normalizedInput, projectParts)) {
-                return *rel;
-            }
-            return rawPath;
-        }
-
-        const auto combined = normalizeFilesystemPath(normalizedProject / inputPath);
-        if (auto rel = relativeIfInsideProject(combined, projectParts)) {
-            return *rel;
-        }
-        return inputPath.lexically_normal().generic_string();
-    }
 
     void InspectorEditTracker::beginFrame(flecs::entity entity) {
         activeItemsThisFrame_.clear();
